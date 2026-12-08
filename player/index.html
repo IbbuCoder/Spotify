@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <!-- viewport-fit=cover lets the app use the whole phone screen (around the notch). -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#121212">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <!-- Don't send this page's address to other sites when loading things. -->
+  <meta name="referrer" content="no-referrer">
+  <title>ibr music</title>
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <!-- ================= Main layout: sidebar | content | queue ================= -->
+  <div id="app" class="app">
+    <!-- Left sidebar (desktop). On phones this is replaced by the bottom tab bar. -->
+    <aside class="sidebar">
+      <div class="panel nav-panel">
+        <a class="brand" href="#/home">
+          <span class="brand-logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg></span>
+          <span>ibr music</span>
+        </a>
+        <nav class="nav" id="side-nav"></nav>
+      </div>
+      <div class="panel lib-panel">
+        <div class="lib-head">
+          <a href="#/library" class="lib-title" id="lib-title"></a>
+          <button class="icon-btn" id="sb-new-playlist" title="Create playlist" aria-label="Create playlist"></button>
+        </div>
+        <div class="lib-list" id="sidebar-lib"></div>
+      </div>
+    </aside>
+
+    <!-- Main content. Each "page" (Home, Search, …) is drawn into #view by ui.js -->
+    <main class="panel main" id="main">
+      <header class="topbar">
+        <div class="topbar-status" id="topbar-status"></div>
+        <button class="btn btn-ghost btn-sm" id="refresh-btn" title="Re-read the music/ folder"></button>
+      </header>
+      <div id="view" class="view"></div>
+    </main>
+
+    <!-- Queue panel (opens with the queue button in the player bar). -->
+    <aside class="panel queue-panel" id="queue-panel" hidden></aside>
+  </div>
+
+  <!-- ================= Player bar (always at the bottom) ================= -->
+  <footer class="player-bar" id="player-bar">
+    <div class="pb-left">
+      <button class="pb-cover-btn" id="pb-open" aria-label="Open Now Playing"><div id="pb-cover"></div></button>
+      <div class="pb-meta" id="pb-meta">
+        <div class="pb-title" id="pb-title"></div>
+        <div class="pb-artist" id="pb-artist"></div>
+      </div>
+      <button class="icon-btn like-btn" id="pb-like" aria-label="Like"></button>
+    </div>
+    <div class="pb-center">
+      <div class="controls">
+        <button class="icon-btn toggle-btn" id="pb-shuffle" aria-label="Shuffle" title="Shuffle"></button>
+        <button class="icon-btn" id="pb-prev" aria-label="Previous" title="Previous"></button>
+        <button class="play-btn" id="pb-play" aria-label="Play" title="Play / Pause (Space)"></button>
+        <button class="icon-btn" id="pb-next" aria-label="Next" title="Next"></button>
+        <button class="icon-btn toggle-btn" id="pb-repeat" aria-label="Repeat" title="Repeat"></button>
+      </div>
+      <div class="seek">
+        <span class="time" id="pb-time">0:00</span>
+        <input type="range" class="range" id="pb-seek" min="0" max="1000" value="0" step="1" aria-label="Seek">
+        <span class="time" id="pb-duration">–:––</span>
+      </div>
+    </div>
+    <div class="pb-right">
+      <button class="icon-btn toggle-btn" id="pb-queue" aria-label="Queue" title="Queue"></button>
+      <button class="icon-btn" id="pb-mute" aria-label="Mute" title="Mute"></button>
+      <input type="range" class="range volume" id="pb-volume" min="0" max="100" value="80" aria-label="Volume">
+      <button class="icon-btn" id="pb-expand" aria-label="Open Now Playing" title="Now Playing"></button>
+    </div>
+    <!-- Mobile only: play button + a thin progress line under the mini player -->
+    <button class="play-btn mobile-play" id="pb-play-mobile" aria-label="Play"></button>
+    <div class="mini-progress"><div id="pb-mini-progress"></div></div>
+  </footer>
+
+  <!-- ================= Bottom tab bar (phones only) ================= -->
+  <nav class="tabbar" id="tabbar"></nav>
+
+  <!-- ================= Now Playing (full screen) ================= -->
+  <section class="now-playing" id="now-playing" hidden aria-label="Now Playing">
+    <div class="np-bg" id="np-bg"></div>
+    <header class="np-header">
+      <button class="icon-btn" id="np-close" aria-label="Close Now Playing"></button>
+      <div class="np-context"><small>PLAYING FROM</small><div id="np-context"></div></div>
+      <button class="icon-btn" id="np-queue" aria-label="Queue"></button>
+    </header>
+    <div class="np-art">
+      <div id="np-cover" class="np-cover"></div>
+      <!-- MP4 videos play in this element so you can see them. -->
+      <video id="np-video" class="np-video" playsinline preload="auto"></video>
+      <div class="np-loading" id="np-loading" hidden></div>
+    </div>
+    <div class="np-info">
+      <div class="np-text">
+        <div class="np-title" id="np-title"></div>
+        <div class="np-artist" id="np-artist"></div>
+      </div>
+      <button class="icon-btn like-btn big" id="np-like" aria-label="Like"></button>
+    </div>
+    <div class="seek np-seek">
+      <span class="time" id="np-time">0:00</span>
+      <input type="range" class="range" id="np-seek" min="0" max="1000" value="0" aria-label="Seek">
+      <span class="time" id="np-duration">–:––</span>
+    </div>
+    <div class="controls np-controls">
+      <button class="icon-btn toggle-btn" id="np-shuffle" aria-label="Shuffle"></button>
+      <button class="icon-btn big" id="np-prev" aria-label="Previous"></button>
+      <button class="play-btn big" id="np-play" aria-label="Play"></button>
+      <button class="icon-btn big" id="np-next" aria-label="Next"></button>
+      <button class="icon-btn toggle-btn" id="np-repeat" aria-label="Repeat"></button>
+    </div>
+    <div class="np-extra">
+      <button class="icon-btn dl-btn" id="np-download" aria-label="Download for offline"></button>
+      <button class="icon-btn" id="np-more" aria-label="More options"></button>
+    </div>
+  </section>
+
+  <!-- Pop-ups live here -->
+  <div id="menu-root"></div>
+  <div id="modal-root"></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <!-- Audio files play in this (invisible) element. -->
+  <audio id="audio" preload="auto"></audio>
+
+  <!-- The app's code. Order matters: each file uses things from the ones before it. -->
+  <script src="js/util.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/github.js"></script>
+  <script src="js/demo.js"></script>
+  <script src="js/library.js"></script>
+  <script src="js/player.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
