@@ -4,10 +4,10 @@
    localStorage is a tiny key/value storage area that every website gets in
    the browser. It survives closing the tab and restarting the phone, but it
    stays on this one device and this one browser. Nothing here is ever sent
-   anywhere (except the token, which is only sent to api.github.com).
+   anywhere (except the optional token, which is only sent to api.github.com).
 
    We keep two separate things:
-     settings  -> GitHub username, repo, branch, token, demo mode on/off
+     settings  -> GitHub username, repo, branch, optional token, demo mode
      data      -> liked songs, playlists, recently played, queue, volume…
 
    `data` is what Export/Import moves between devices. The token is NOT
@@ -49,19 +49,41 @@
   }
 
   // ---- Settings -------------------------------------------------------------
-  const DEFAULT_SETTINGS = { owner: '', repo: 'ibr-music', branch: 'main', token: '', demo: false };
+  // When the player runs on GitHub Pages, its address tells us which repo it
+  // came from:  https://ibbucoder.github.io/Spotify/player/
+  //                     ^^^^^^^^^ owner      ^^^^^^^ repo
+  // The songs are in that same repo, so nothing needs typing in. Running
+  // locally (localhost), you fill these in once in Settings.
+  function detectRepo() {
+    const host = location.hostname.toLowerCase();
+    if (!host.endsWith('.github.io')) return { owner: '', repo: 'Spotify' };
+    const owner = host.slice(0, -'.github.io'.length);
+    const first = location.pathname.split('/').filter(Boolean)[0];
+    // A "user site" (owner.github.io) has no repo name in the path.
+    const repo = first && first !== 'player' ? decodeURIComponent(first) : host;
+    return { owner, repo };
+  }
+  const DETECTED = detectRepo();
+  const DEFAULT_SETTINGS = { owner: DETECTED.owner, repo: DETECTED.repo, branch: 'main', token: '', demo: false };
 
   function getSettings() {
-    return { ...DEFAULT_SETTINGS, ...readJson(SETTINGS_KEY, {}) };
+    const saved = readJson(SETTINGS_KEY, {});
+    // Old setup used a separate "ibr-music" repo. Everything is in one repo
+    // now, so swap the old name for the detected one.
+    if (saved.repo === 'ibr-music') saved.repo = DEFAULT_SETTINGS.repo;
+    if (saved.owner === '') delete saved.owner;
+    return { ...DEFAULT_SETTINGS, ...saved };
   }
   function saveSettings(partial) {
     const next = { ...getSettings(), ...partial };
     writeJson(SETTINGS_KEY, next);
     return next;
   }
-  // True when we know enough to talk to GitHub.
+  // True when we know enough to talk to GitHub. The token is optional:
+  // the repo is public, so GitHub lets anyone read it. A token only raises
+  // the limit on how many requests per hour you can make.
   function hasGithubSettings(s = getSettings()) {
-    return Boolean(s.owner && s.repo && s.token);
+    return Boolean(s.owner && s.repo);
   }
 
   // ---- User data (likes, playlists, …) --------------------------------------

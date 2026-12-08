@@ -356,33 +356,35 @@
       <h1 class="page-title">Settings</h1>
       ${firstRun ? `<div class="welcome">
         <h2>Welcome 👋</h2>
-        <p>Connect your private <b>ibr-music</b> repo below. Your details are saved only in this browser on this device.</p>
-        <p>Just want to look around first? <button class="link-btn" data-action="demo-on">Try demo mode</button>. It plays generated test tones, no token needed.</p>
+        <p>Type your GitHub username and the repo your songs are in, then press <b>Save &amp; connect</b>. (On your GitHub Pages site this is filled in for you.)</p>
+        <p>Just want to look around first? <button class="link-btn" data-action="demo-on">Try demo mode</button>. It plays generated test tones.</p>
       </div>` : ''}
       ${s.demo ? `<div class="welcome demo-note">
         <h2>Demo mode is on</h2>
-        <p>The library is made of generated test tones. Fill in your GitHub details below and press <b>Save &amp; connect</b> to switch to your real music.</p>
+        <p>The library is made of generated test tones. Press <b>Turn off demo mode</b> to go back to your real music.</p>
         <button class="btn btn-ghost btn-sm" data-action="demo-off">Turn off demo mode</button>
       </div>` : ''}
 
       <section class="settings-card">
-        <h2>GitHub connection</h2>
+        <h2>Where your songs are</h2>
+        <p class="muted">The player plays every MP3/MP4 in the <code>music/</code> folder of this GitHub repo.</p>
         <form id="settings-form" class="form" autocomplete="off">
           <label>GitHub username
             <input class="input" name="owner" value="${esc(s.owner)}" placeholder="your-username" required spellcheck="false" autocapitalize="off">
           </label>
           <label>Repo name
-            <input class="input" name="repo" value="${esc(s.repo)}" placeholder="ibr-music" required spellcheck="false" autocapitalize="off">
+            <input class="input" name="repo" value="${esc(s.repo)}" placeholder="Spotify" required spellcheck="false" autocapitalize="off">
           </label>
           <label>Branch
             <input class="input" name="branch" value="${esc(s.branch)}" placeholder="main" required spellcheck="false" autocapitalize="off">
+            <small class="muted">Leave this as <code>main</code>.</small>
           </label>
-          <label>Fine-grained personal access token
+          <label><span>Token <span class="muted">(optional, leave empty)</span></span>
             <div class="token-row">
-              <input class="input" name="token" type="password" value="${esc(s.token)}" placeholder="github_pat_…" required spellcheck="false" autocapitalize="off">
+              <input class="input" name="token" type="password" value="${esc(s.token)}" placeholder="Not needed for a public repo" spellcheck="false" autocapitalize="off">
               <button type="button" class="btn btn-ghost btn-sm" data-action="toggle-token">Show</button>
             </div>
-            <small class="muted">Stored only in this browser (localStorage). Only ever sent to api.github.com.</small>
+            <small class="muted">Only needed if you see a “rate limit” message or make the repo private. Stored only in this browser.</small>
           </label>
           <div class="form-actions">
             <button type="submit" class="btn btn-primary">Save &amp; connect</button>
@@ -391,15 +393,23 @@
           <div id="settings-status" class="settings-status" aria-live="polite"></div>
         </form>
         <details class="howto">
-          <summary>How do I create the token?</summary>
+          <summary>How do I add songs?</summary>
           <ol>
-            <li>On GitHub, click your profile picture → <b>Settings</b> → <b>Developer settings</b> (bottom of the left menu) → <b>Personal access tokens</b> → <b>Fine-grained tokens</b> → <b>Generate new token</b>.</li>
-            <li><b>Token name</b>: e.g. <code>ibr-music player</code>. <b>Resource owner</b>: you. <b>Expiration</b>: pick one (e.g. 1 year); you'll need a new token after that.</li>
-            <li><b>Repository access</b>: choose <b>Only select repositories</b> and pick <code>ibr-music</code>.</li>
-            <li><b>Permissions</b> → Repository permissions → <b>Contents</b> → <b>Read-only</b>. Leave everything else as “No access”. (GitHub adds <b>Metadata: Read-only</b> by itself; that's required and harmless.)</li>
-            <li>Click <b>Generate token</b>, copy it (starts with <code>github_pat_</code>) and paste it above. GitHub only shows it once.</li>
+            <li>On github.com, open your repo and click the <b>music</b> folder.</li>
+            <li>Click <b>Add file → Upload files</b>, drag your songs in, then click <b>Commit changes</b>.</li>
+            <li>Name songs like <code>Artist - Song Title.mp3</code> so the artist shows up.</li>
+            <li>Come back here and press <b>Refresh library</b> (top right).</li>
           </ol>
-          <p class="muted">This token can only read files in ibr-music. It can't change or delete anything, and it can't see your other repos.</p>
+          <p class="muted">The GitHub website only takes files up to 25 MB. Keep songs under that, or use GitHub Desktop for files up to 100 MB.</p>
+        </details>
+        <details class="howto">
+          <summary>How do I make a token? (only if you need one)</summary>
+          <ol>
+            <li>On GitHub: profile picture → <b>Settings</b> → <b>Developer settings</b> → <b>Personal access tokens</b> → <b>Fine-grained tokens</b> → <b>Generate new token</b>.</li>
+            <li><b>Repository access</b>: <b>Only select repositories</b> → pick your songs repo.</li>
+            <li><b>Permissions</b> → Repository permissions → <b>Contents</b> → <b>Read-only</b>. Nothing else.</li>
+            <li>Click <b>Generate token</b>, copy it (starts with <code>github_pat_</code>) and paste it above.</li>
+          </ol>
         </details>
       </section>
 
@@ -989,12 +999,12 @@
       showStatus('ok', U.escapeHtml(message));
       if (songCount) setTimeout(() => { if (currentRoute.name === 'settings') location.hash = '#/home'; }, 900);
     } catch (err) {
-      // Save anyway when the only problem is the missing folder: the token works.
+      // Save anyway when the only problem is the missing folder: the connection works.
       if (err.kind === 'noMusicFolder') {
         store.saveSettings({ ...next, demo: false });
         await lib.loadLibrary();
         render();
-        showStatus('ok', 'Token works! But there is no music/ folder yet. Drop an MP3 or MP4 into music/ and push it.');
+        showStatus('ok', 'Connected! But there is no music/ folder in this repo yet. Drop an MP3 or MP4 into music/ and push it.');
         return;
       }
       showStatus('error', U.escapeHtml(err.message));

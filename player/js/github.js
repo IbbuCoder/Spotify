@@ -16,8 +16,16 @@
       JSON description of it. Works for private repos because we also send
       the token, and works for files up to 100 MB.
 
-   The token goes in the "Authorization: Bearer …" header. It is only ever
-   sent to api.github.com.
+   The repo is PUBLIC, so no token is needed:
+     - listing uses the API without logging in (GitHub allows 60 of these
+       per hour per internet connection; one refresh = 2 requests)
+     - songs download from raw.githubusercontent.com, GitHub's plain file
+       server, which doesn't count toward that 60/hour limit
+
+   If you add a token in Settings, everything goes through the API with
+   "Authorization: Bearer …" instead (5,000 requests/hour, and it would also
+   work if the repo were made private). The token is only ever sent to
+   api.github.com.
    ========================================================================= */
 (function () {
   'use strict';
@@ -41,11 +49,9 @@
   const encodePath = (path) => path.split('/').map(encodeURIComponent).join('/');
 
   function headers(token, accept = 'application/vnd.github+json') {
-    return {
-      Accept: accept,
-      Authorization: `Bearer ${token}`,
-      'X-GitHub-Api-Version': '2022-11-28',
-    };
+    const h = { Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' };
+    if (token) h.Authorization = `Bearer ${token}`; // only when you added one
+    return h;
   }
 
   // Turn a failed HTTP response into a GitHubError with a human message.
@@ -58,13 +64,13 @@
 
     if (res.status === 401) {
       return new GitHubError('auth',
-        'GitHub rejected the token (401). It may be mistyped, expired, or deleted. Create a new one and paste it in Settings.');
+        'GitHub rejected the token (401). It may be mistyped, expired, or deleted. The token is optional for a public repo: clear the token box in Settings, or paste a new one.');
     }
     // Rate limit: GitHub uses 403 or 429, with x-ratelimit-remaining: 0.
     if (res.status === 429 || (res.status === 403 && (remaining === '0' || /rate limit/i.test(msg)))) {
       const when = reset ? new Date(reset).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'in a while';
       return new GitHubError('rateLimit',
-        `GitHub rate limit reached. You can try again at ${when}. (Songs you already played or downloaded still work.)`, { resetAt: reset });
+        `GitHub rate limit reached. You can try again at ${when}. (Songs you already played or downloaded still work. Adding a token in Settings raises the limit.)`, { resetAt: reset });
     }
     if (res.status === 403 && /too large|too_large/i.test(msg)) {
       return new GitHubError('tooBig', `${what} is too big for the GitHub API to send (limit is 100 MB).`);
@@ -123,7 +129,7 @@
     const res = await safeFetch(repoUrl, { headers: headers(token), cache: 'no-store' });
     if (res.status === 404) {
       return new GitHubError('notFound',
-        `Repo "${owner}/${repo}" not found. Check the username and repo name, and make sure the token was given access to this repo (private repos look "not found" to tokens without access).`);
+        `Repo "${owner}/${repo}" not found. Check the username and repo name in Settings (and that the repo is public, or that your token has access to it).`);
     }
     if (!res.ok) return errorFromResponse(res, `Repo "${owner}/${repo}"`);
     // The repo exists, so it's the branch or the folder.
@@ -150,8 +156,16 @@
       throw new GitHubError('tooBig', `"${path.split('/').pop()}" is ${App.util.formatBytes(knownSize)}. GitHub can't send files over 100 MB. Make it smaller (see the ibr-music README).`);
     }
     const { owner, repo, branch, token } = settings;
-    const url = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodePath(path)}?ref=${encodeURIComponent(branch)}`;
-    const res = await safeFetch(url, { headers: headers(token, 'application/vnd.github.raw'), signal, cache: 'no-store' });
+    let res;
+    if (token) {
+      // With a token: the API's "raw" download (works for private repos too).
+      const url = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodePath(path)}?ref=${encodeURIComponent(branch)}`;
+      res = await safeFetch(url, { headers: headers(token, 'application/vnd.github.raw'), signal, cache: 'no-store' });
+    } else {
+      // No token: GitHub's public file server. No login, no hourly API limit.
+      const url = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodePath(branch)}/${encodePath(path)}`;
+      res = await safeFetch(url, { signal, cache: 'no-store' });
+    }
     if (!res.ok) throw await errorFromResponse(res, `"${path.split('/').pop()}"`);
 
     const type = res.headers.get('content-type') || '';

@@ -1,9 +1,2 @@
-# Safety net: never push real songs/covers into THIS repo by accident.
-# ibr-music/ is only a template here. Your real music lives in its own PRIVATE repo.
-ibr-music/music/*
-!ibr-music/music/.gitkeep
-ibr-music/covers/*
-!ibr-music/covers/.gitkeep
-
 .DS_Store
 Thumbs.db

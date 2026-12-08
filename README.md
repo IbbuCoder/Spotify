@@ -1,64 +1,52 @@
 # ibr music: a personal Spotify-style player
 
-Two folders, each meant to become its own GitHub repo:
+Everything lives in this one repo:
 
-| Folder | What it is | Repo visibility |
-|---|---|---|
-| `ibr-music/` | Your music library (`music/` + optional `covers/`) | **PRIVATE** |
-| `player/` | The app: plain HTML/CSS/JS, no build step | Public is fine (no music, no token inside) |
+| Folder | What it is |
+|---|---|
+| `music/` | **Your songs.** Every MP3/MP4 in here shows up in the player. |
+| `covers/` | Optional cover images (same name as the song, e.g. `Drake - Song.jpg`). |
+| `player/` | The app itself: plain HTML, CSS and JavaScript. |
 
-The player reads `music/` straight from GitHub's REST API with a **read-only**
-token you paste into Settings. The token is stored only in your browser's
-localStorage and only ever sent to `api.github.com`.
+> ⚠️ This repo is **public**, so anyone who finds it can download the songs
+> in `music/`. Only add music you're OK sharing.
 
-## 1. Push `ibr-music` as a PRIVATE repo
+## Open the player
 
-Copy the folder **out of this repo first** (a repo inside a repo confuses Git):
+**https://ibbucoder.github.io/Spotify/player/**
 
-```bash
-cp -r ibr-music ~/ibr-music
-cd ~/ibr-music
-git init -b main
-git add .
-git commit -m "Start music library"
-```
+On that site nothing needs setting up: it works out the username and repo
+from the address and loads your songs. Works on your phone too (browser menu
+→ **Add to Home Screen**).
 
-Then on github.com: **+ → New repository**, name `ibr-music`, choose **Private**,
-don't add a README/.gitignore, **Create repository**. Then:
+## Add a song
 
-```bash
-git remote add origin https://github.com/YOUR-USERNAME/ibr-music.git
-git push -u origin main
-```
+1. On github.com, open this repo → click the **music** folder.
+2. **Add file → Upload files**, drag your songs in, click **Commit changes**.
+   Make sure you're committing to the **main** branch.
+3. In the player, press **Refresh library** (top right). The website can take
+   a minute to update.
 
-(Or with the GitHub CLI: `gh repo create ibr-music --private --source=. --push`.)
+Name files like `Artist - Song Title.mp3` so the artist shows. Without the
+` - `, the whole name becomes the title and the artist shows "Unknown Artist".
 
-Add songs as `music/Artist - Song Title.mp3`, commit, push, and press
-**Refresh library** in the player. See `ibr-music/README.md`.
+**Size limits:** the GitHub website only accepts files up to **25 MB**.
+GitHub Desktop allows up to 100 MB. Keep songs small; a normal MP3 is 5–10 MB.
 
-## 2. Create the read-only token
+## Token? Not needed
 
-1. github.com → profile picture → **Settings** → **Developer settings** → **Personal access tokens** → **Fine-grained tokens** → **Generate new token**.
-2. Name: `ibr-music player`. Resource owner: you. Expiration: your choice (e.g. 1 year).
-3. **Repository access** → **Only select repositories** → `ibr-music`.
-4. **Permissions** → Repository permissions → **Contents: Read-only**. Nothing else. (Metadata: Read-only is added automatically; it's required.)
-5. **Generate token**, copy it (starts with `github_pat_`). GitHub shows it only once.
+The repo is public, so the player reads it without logging in. GitHub allows
+60 library refreshes' worth of requests per hour from one internet connection,
+which is plenty. Song downloads don't count toward that. If you ever see a
+"rate limit" message, or you make the repo private, create a fine-grained token
+with **Contents: Read-only** on this repo and paste it into the player's
+Settings.
 
-## 3. Run the player locally
+## Run it on your computer instead (optional)
 
 ```bash
 cd player
 python3 -m http.server 8000
 ```
 
-Open http://localhost:8000. Use a local server, not a double-click on
-`index.html`: caching and offline downloads only work on `http://localhost`
-or `https://`. Try **demo mode** first, then fill in Settings.
-
-## 4. (Optional) Host `player/` on GitHub Pages
-
-Put the **contents** of `player/` at the root of a new repo (e.g. `ibr-player`),
-make it public (free Pages needs public), then **Settings → Pages → Deploy from a
-branch → main / (root)**. Your player lives at
-`https://YOUR-USERNAME.github.io/ibr-player/`. You'll enter the token once per
-device/browser. This is the easy way to use it on your phone (Add to Home Screen).
+Open http://localhost:8000 and type `IbbuCoder` / `Spotify` / `main` in Settings.
