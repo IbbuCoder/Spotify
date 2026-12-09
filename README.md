@@ -16,8 +16,21 @@ Everything lives in this one repo:
 **https://ibbucoder.github.io/Spotify/player/**
 
 On that site nothing needs setting up: it works out the username and repo
-from the address and loads your songs. Works on your phone too (browser menu
-→ **Add to Home Screen**).
+from the address and loads your songs.
+
+### On iPhone (lock screen + Dynamic Island)
+
+1. Open the link in **Safari** → **Share** → **Add to Home Screen**. You get
+   the ibr music icon and it opens full-screen like a real app.
+2. Press play once. After that the song keeps going when you lock the phone
+   or switch apps, and the lock screen / Dynamic Island / Control Center show
+   the song name, artist and picture with ⏮ ⏯ ⏭ and a seek bar.
+3. The next song is downloaded in the background while the current one plays,
+   so it keeps going to the next track even while locked.
+
+Things iPhone itself decides (the website can't change them): volume is only
+the phone's buttons, and videos only show their picture while the player is
+open. With the screen locked an MP4 plays as audio.
 
 ## Add a song
 
@@ -35,6 +48,21 @@ Upload files** → **Commit changes**.
 
 Name files like `Artist - Song Title.mp3` so the artist shows. Without the
 ` - `, the whole name becomes the title and the artist shows "Unknown Artist".
+
+### Song pictures
+
+A song's picture comes from (first match wins):
+
+1. **`covers/` folder:** an image with the same name as the song, e.g.
+   `covers/Artist - Song Title.jpg` (`.jpg`, `.png` or `.webp`).
+2. **The picture inside the MP3** (album art), if it has one. It shows up
+   the first time the song is played.
+3. Otherwise a colored square with the song's first letter.
+
+Easiest way to set one: tap **•••** on a song → **Change picture** and pick an
+image. It's shrunk and saved to `covers/` for you (needs the upload token).
+When you upload with **Add songs**, the MP3's own album art is used
+automatically, or tap the picture square next to a song to choose one.
 
 **Size limits:** the GitHub website only accepts files up to **25 MB**.
 The player's **Add songs** button takes up to 50 MB. Keep songs small; a normal MP3 is 5–10 MB.

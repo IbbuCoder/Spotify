@@ -5,12 +5,17 @@
   <!-- viewport-fit=cover lets the app use the whole phone screen (around the notch). -->
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#121212">
+  <!-- iPhone: "Add to Home Screen" opens it full-screen like a real app -->
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="ibr music">
   <!-- Don't send this page's address to other sites when loading things. -->
   <meta name="referrer" content="no-referrer">
   <title>ibr music</title>
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="icons/icon-192.png" type="image/png" sizes="192x192">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="css/style.css">
 </head>
@@ -21,7 +26,7 @@
     <aside class="sidebar">
       <div class="panel nav-panel">
         <a class="brand" href="#/home">
-          <span class="brand-logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg></span>
+          <img class="brand-logo" src="icons/logo-mark.svg" alt="">
           <span>ibr music</span>
         </a>
         <nav class="nav" id="side-nav"></nav>

@@ -53,6 +53,7 @@
     offline: new Set(),     // ids of songs downloaded for offline
     cachedRecent: new Set(),// ids of songs in the "recent" cache
     downloading: new Map(), // id -> progress 0..1 while a "Download" is running
+    embedded: new Set(),    // ids of songs whose MP3 had a picture inside (saved in the cover cache)
   };
 
   // In-memory blob URLs for this session. A "blob URL" is a temporary
@@ -228,6 +229,13 @@
         }
       }
     }
+    // Pictures found inside MP3s on earlier visits.
+    state.embedded.clear();
+    const embeddedKeys = new Map(state.songs.map((s) => [cacheKey('embedded', s), s.id]));
+    for (const req of await (await caches.open(COVER_CACHE)).keys()) {
+      const id = embeddedKeys.get(req.url);
+      if (id) state.embedded.add(id);
+    }
     App.emit('downloads');
   }
 
@@ -272,6 +280,7 @@
     // or it may refuse to play / keep stopping. So we re-label it here.
     const url = URL.createObjectURL(new Blob([blob], { type: mimeFor(song.ext) }));
     rememberUrl(song.id, url);
+    findEmbeddedCover(song, blob); // runs in the background, doesn't delay playback
     return url;
   }
 
@@ -343,7 +352,74 @@
   }
 
   // ---- Covers -----------------------------------------------------------------
+  // A song's picture comes from (first one that exists):
+  //   1. covers/Artist - Title.jpg in your repo
+  //   2. the cover art stored INSIDE the MP3 file (most downloaded MP3s have one)
+  //   3. otherwise: the coloured gradient with the first letter
   const coverFileFor = (song) => state.covers.get(song.base.toLowerCase()) || null;
+
+  // MP3 files keep extra info (title, artist, cover art…) in an "ID3 tag" at
+  // the very start of the file. This reads the picture out of it, if there
+  // is one. Returns a Blob (the image) or null.
+  async function readEmbeddedPicture(blob) {
+    const head = new Uint8Array(await blob.slice(0, 10).arrayBuffer());
+    // Every ID3v2 tag starts with the letters "ID3".
+    if (head.length < 10 || head[0] !== 0x49 || head[1] !== 0x44 || head[2] !== 0x33) return null;
+    const version = head[3]; // 2, 3 or 4
+    // Sizes in the tag header use 7 bits per byte ("syncsafe" numbers).
+    const syncsafe = (b, i) => (b[i] << 21) | (b[i + 1] << 14) | (b[i + 2] << 7) | b[i + 3];
+    const tagSize = syncsafe(head, 6);
+    const b = new Uint8Array(await blob.slice(0, 10 + tagSize).arrayBuffer());
+    const u32 = (i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+    const text = (from, to) => String.fromCharCode(...b.subarray(from, to));
+    let pos = 10;
+    if (head[5] & 0x40) pos += version === 4 ? syncsafe(b, 10) : u32(10) + 4; // skip "extended header"
+    const end = 10 + tagSize;
+
+    while (pos + 10 <= end) {
+      // Each piece of info is a "frame": a short name, a size, then the data.
+      const idLen = version === 2 ? 3 : 4;
+      const id = text(pos, pos + idLen);
+      if (!/^[A-Z0-9]+$/.test(id)) break; // reached the padding at the end
+      const size = version === 2 ? (b[pos + 3] << 16) | (b[pos + 4] << 8) | b[pos + 5]
+        : version === 4 ? syncsafe(b, pos + 4) : u32(pos + 4);
+      const start = pos + (version === 2 ? 6 : 10);
+      if (id === 'APIC' || id === 'PIC') {
+        // Picture frame: text encoding, image type, picture kind, description, then the image.
+        const enc = b[start];
+        let p = start + 1;
+        let mime;
+        if (id === 'PIC') { mime = `image/${text(p, p + 3).toLowerCase().replace('jpg', 'jpeg')}`; p += 3; }
+        else { const z = b.indexOf(0, p); mime = text(p, z) || 'image/jpeg'; p = z + 1; }
+        p += 1; // picture kind (front cover, back cover…)
+        // Skip the description, which ends with one zero byte (or two for UTF-16 text).
+        if (enc === 1 || enc === 2) { while (p + 1 < start + size && (b[p] || b[p + 1])) p += 2; p += 2; }
+        else { while (p < start + size && b[p]) p++; p += 1; }
+        if (!mime.includes('/')) mime = `image/${mime.toLowerCase()}`;
+        const img = b.slice(p, start + size);
+        return img.length > 100 ? new Blob([img], { type: mime }) : null;
+      }
+      pos = start + size;
+    }
+    return null;
+  }
+
+  // After a song downloads: if it has no covers/ image, look inside the MP3
+  // and save any picture we find, so next time it shows straight away.
+  async function findEmbeddedCover(song, blob) {
+    const base = song.base.toLowerCase();
+    if (coverFileFor(song) || coverUrls.get(base) || song.ext !== 'mp3') return;
+    try {
+      const pic = await readEmbeddedPicture(blob);
+      if (!pic) return;
+      await cachePut(COVER_CACHE, cacheKey('embedded', song), pic);
+      state.embedded.add(song.id);
+      coverUrls.set(base, URL.createObjectURL(pic));
+      App.emit('cover', song.id);
+    } catch (err) {
+      console.warn('Could not read the picture inside', song.name, err);
+    }
+  }
 
   // Load at most 4 covers at the same time, so a long list doesn't fire
   // hundreds of requests at GitHub at once.
@@ -364,7 +440,15 @@
     const base = song.base.toLowerCase();
     if (coverUrls.has(base)) return Promise.resolve(coverUrls.get(base));
     const file = coverFileFor(song);
-    if (!file) return Promise.resolve(null);
+    if (!file) {
+      // No covers/ image: maybe we saved a picture from inside the MP3 before.
+      if (!state.embedded.has(song.id)) return Promise.resolve(null);
+      return cacheGet(COVER_CACHE, cacheKey('embedded', song)).then((pic) => {
+        const url = pic ? URL.createObjectURL(pic) : null;
+        coverUrls.set(base, url);
+        return url;
+      });
+    }
     if (pendingCovers.has(base)) return pendingCovers.get(base);
     const promise = new Promise((resolve) => {
       coverQueue.push(async () => {
@@ -401,6 +485,38 @@
     coverUrls.clear();
   }
 
+  // ---- Pictures for the lock screen / Dynamic Island ------------------------
+  // iPhones are picky about where lock-screen pictures come from: a normal
+  // https:// address works best. So when the repo is public (no token), we
+  // point straight at the image on GitHub's file server. Otherwise we turn
+  // the image into a "data URL" (the picture written out as text).
+  const fallbackArtwork = () => ({ src: new URL('icons/icon-512.png', location.href).href, type: 'image/png', sizes: '512x512' });
+
+  function blobUrlToDataUrl(url) {
+    return fetch(url).then((r) => r.blob()).then((blob) => new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve({ src: reader.result, type: blob.type || 'image/jpeg' });
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    }));
+  }
+
+  async function artworkFor(song) {
+    const s = App.store.getSettings();
+    const file = coverFileFor(song);
+    const ext = file ? parseSongName(file.name).ext : '';
+    if (file && !s.demo && !s.token) {
+      const encode = (p) => p.split('/').map(encodeURIComponent).join('/');
+      return {
+        src: `https://raw.githubusercontent.com/${encodeURIComponent(s.owner)}/${encodeURIComponent(s.repo)}/${s.branch ? encode(s.branch) : 'HEAD'}/${encode(file.path)}`,
+        type: ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg',
+      };
+    }
+    const url = await getCoverUrl(song);
+    if (!url) return null;
+    try { return await blobUrlToDataUrl(url); } catch { return null; }
+  }
+
   App.library = {
     state,
     hasCacheApi,
@@ -408,7 +524,8 @@
     get: (id) => state.byId.get(id),
     loadFromCache, loadLibrary, resort, refreshCacheStatus,
     getSongUrl, downloadForOffline, removeDownload, cacheSizes, clearCache,
-    hasCover: (song) => Boolean(coverFileFor(song)),
+    hasCover: (song) => Boolean(coverFileFor(song)) || state.embedded.has(song.id),
+    coverFileFor, readEmbeddedPicture, artworkFor, fallbackArtwork,
     getCoverUrl, peekCoverUrl, forgetCovers,
     isOffline: (id) => state.offline.has(id),
     AUDIO_EXTS, VIDEO_EXTS, mimeFor,

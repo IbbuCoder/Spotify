@@ -38,7 +38,7 @@
     const url = lib.peekCoverUrl(song);
     const img = url ? `<img src="${url}" alt="">` : '';
     const lazy = !url && lib.hasCover(song) ? `data-cover-id="${esc(song.id)}"` : '';
-    return `<div class="cover ${cls}" ${lazy} style="--c1:${c1};--c2:${c2}"><span>${esc(U.firstLetter(song.title))}</span>${img}</div>`;
+    return `<div class="cover ${cls}" data-song="${esc(song.id)}" ${lazy} style="--c1:${c1};--c2:${c2}"><span>${esc(U.firstLetter(song.title))}</span>${img}</div>`;
   }
 
   // Load real cover images only when they become visible on screen.
@@ -595,7 +595,7 @@
       hydrateCovers($('#now-playing'));
     }
     // Show the video instead of the cover when the file has a picture.
-    $('#now-playing').classList.toggle('show-video', Boolean(song && st.hasVideo));
+    $('#now-playing').classList.toggle('show-video', Boolean(song && st.hasVideo === true));
     document.title = song ? `${song.title} · ${song.artist}` : 'ibr music';
     updateLikeButtons();
     updateDownloadButtons();
@@ -714,10 +714,12 @@
     $('#now-playing').hidden = false;
     document.body.classList.add('np-open');
     renderTrack();
+    player.syncVideo(); // start the music video picture, if there is one
   }
   function closeNowPlaying() {
     $('#now-playing').hidden = true;
     document.body.classList.remove('np-open');
+    player.syncVideo(); // stop the picture (the sound keeps playing)
   }
 
   // ======================================================================
@@ -786,6 +788,7 @@
         <button role="menuitem" data-menu="like">${icon(store.isLiked(songId) ? 'heartFilled' : 'heart')} ${store.isLiked(songId) ? 'Remove from Liked Songs' : 'Save to Liked Songs'}</button>
         <button role="menuitem" data-menu="download">${icon(offline ? 'downloaded' : 'download')} ${offline ? 'Remove download' : 'Download for offline'}</button>
         ${playlistId ? `<button role="menuitem" data-menu="remove-from-playlist">${icon('trash')} Remove from this playlist</button>` : ''}
+        <button role="menuitem" data-menu="picture">${icon('image')} Change picture</button>
         <button role="menuitem" data-menu="artist">${icon('search')} More by ${esc(song.artist)}</button>
         <div class="menu-sep">Add to playlist</div>
         <button role="menuitem" data-menu="new-playlist">${icon('add')} New playlist…</button>
@@ -818,6 +821,7 @@
           toast(`Removed from ${store.getPlaylist(playlistId).name}`);
           break;
         case 'artist': location.hash = `#/search?q=${encodeURIComponent(song.artist)}`; break;
+        case 'picture': App.upload.changeCover(song); break;
         case 'new-playlist': {
           const name = await U.promptDialog('New playlist', `My playlist #${pls.length + 1}`, 'Create');
           if (!name) return;
@@ -1302,6 +1306,22 @@
     if (currentRoute.name === 'downloads') render();
   });
   App.on('downloadProgress', (id) => updateDownloadButtons(id));
+  // A picture turned up for a song (e.g. cover art found inside the MP3, or
+  // you changed it): put it into every copy of that song's cover on screen.
+  App.on('cover', (id) => {
+    const song = lib.get(id);
+    const url = song && lib.peekCoverUrl(song);
+    for (const el of $$('.cover[data-song]')) {
+      if (el.dataset.song !== id) continue;
+      const img = el.querySelector('img');
+      if (!url) { if (img) el.removeChild(img); continue; }
+      if (img) { img.src = url; continue; }
+      const fresh = new Image();
+      fresh.alt = '';
+      fresh.src = url;
+      el.appendChild(fresh);
+    }
+  });
 
   App.ui = {
     init() {

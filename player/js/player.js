@@ -2,10 +2,16 @@
    player.js — the playback engine. No drawing here, just logic.
 
    Two media elements exist in index.html:
-     <audio id="audio">       plays audio files (mp3, m4a, wav…)
-     <video id="np-video">    plays video files (mp4, webm…). It lives inside
-                              the Now Playing screen so the picture shows there.
-   Only one plays at a time; `el()` returns the one in use.
+     <audio id="audio">       ALL sound comes from here, for every song,
+                              MP4s included. iPhones keep an <audio> element
+                              playing when the screen is locked, so music
+                              continues in your pocket, on the lock screen and
+                              in the Dynamic Island.
+     <video id="np-video">    only the PICTURE of MP4 music videos. It's muted
+                              and follows the audio's position, and it only
+                              runs while the Now Playing screen is open.
+                              (iPhones pause videos when you lock the screen;
+                              that's fine, because the sound isn't in there.)
 
    HOW THE QUEUE WORKS
      context    the list you started playing from (All songs, a playlist,
@@ -18,10 +24,15 @@
 
    Repeat modes: 'off' (stop at the end), 'all' (loop the list), 'one' (loop
    the current song).
+
+   PLAYING WHILE LOCKED: when a song is playing, the NEXT song is downloaded
+   in the background ("prefetch"). When the song ends, the next one is
+   already in memory and starts instantly, even with the screen off, when
+   the phone wouldn't let us download.
    ========================================================================= */
 (function () {
   'use strict';
-  const { $, toast, shuffled, clamp, placeholderDataUrl } = App.util;
+  const { $, toast, shuffled, clamp } = App.util;
 
   const audio = $('#audio');
   const video = $('#np-video');
@@ -36,7 +47,7 @@
     fromUserQueue: false, // is the current song one you added with "Add to queue"?
     status: 'idle',       // 'idle' | 'loading' | 'playing' | 'paused' | 'error'
     loadProgress: 0,      // 0..1 while downloading the current song
-    hasVideo: false,      // current file actually contains a picture
+    hasVideo: false,      // true = the MP4 has a picture, false = no picture, null = don't know yet
     srcReady: false,      // has the current song's file been put into the element?
     resumeAt: 0,          // where to start when resuming a restored queue
     shuffle: Boolean(prefs.shuffle),
@@ -47,15 +58,15 @@
   let abortCtrl = null;       // lets us cancel a download when you skip to another song
   let addedToRecent = false;
 
-  const el = () => (App.library.get(st.currentId) || {}).isVideoFile ? video : audio;
+  const el = () => audio; // every song's sound plays in <audio>
   const currentSong = () => App.library.get(st.currentId) || null;
 
-  // Volume is shared by both elements.
+  // Volume only matters for <audio>; the video is always muted.
+  // (Note: iPhones ignore volume set by websites; use the phone's buttons.)
   function applyVolume() {
-    for (const m of [audio, video]) {
-      m.volume = clamp(prefs.volume, 0, 1);
-      m.muted = Boolean(prefs.muted);
-    }
+    audio.volume = clamp(prefs.volume, 0, 1);
+    audio.muted = Boolean(prefs.muted);
+    video.muted = true;
   }
   applyVolume();
 
@@ -107,11 +118,16 @@
     if (abortCtrl) abortCtrl.abort();
     abortCtrl = new AbortController();
 
-    // Stop whatever was playing in BOTH elements.
-    for (const m of [audio, video]) { m.pause(); m.removeAttribute('src'); m.load(); }
+    // Stop the old song. We only pause <audio> (instead of emptying it) so an
+    // iPhone keeps its "audio is playing" session alive between songs while
+    // locked. The video picture is cleared completely.
+    audio.pause();
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
 
     st.currentId = id;
-    st.hasVideo = false;
+    st.hasVideo = song.isVideoFile ? null : false;
     st.srcReady = false;
     st.resumeAt = startAt;
     st.loadProgress = 0;
@@ -141,11 +157,16 @@
     }
     if (token !== loadToken) return; // another song was chosen while downloading
 
-    const m = el();
+    const m = audio;
     m.src = url;
     st.srcReady = true;
     if (startAt > 0) {
-      m.addEventListener('loadedmetadata', () => { m.currentTime = startAt; }, { once: true });
+      m.addEventListener('loadedmetadata', () => { if (isFinite(startAt)) m.currentTime = startAt; }, { once: true });
+    }
+    // Music videos: give the same file to the (muted) video element for the picture.
+    if (song.isVideoFile) {
+      video.src = url;
+      video.muted = true;
     }
     App.emit('downloads'); // the song is now cached, update icons
     if (autoplay) {
@@ -259,6 +280,8 @@
   function seek(seconds) {
     const m = el();
     if (!st.srcReady) { st.resumeAt = Math.max(0, seconds); App.emit('time'); return; }
+    // Ignore nonsense like NaN/Infinity (e.g. a .webm whose length isn't known yet).
+    if (!isFinite(seconds)) return;
     const d = duration();
     m.currentTime = clamp(seconds, 0, isFinite(d) ? d : seconds);
     App.emit('time');
@@ -345,6 +368,55 @@
     };
   }
 
+  // ---- Prefetch: get the next song ready while this one plays -------------------
+  // Which song will play after this one? (Same rules as next().)
+  function nextId() {
+    const queued = st.userQueue.find((id) => App.library.get(id));
+    if (queued) return queued;
+    let i = findPlayable(st.pos + 1, 1);
+    if (i === -1 && st.repeat === 'all' && !st.shuffle) i = findPlayable(0, 1);
+    return i === -1 ? null : st.order[i];
+  }
+  let prefetchTimer = null;
+  function schedulePrefetch() {
+    clearTimeout(prefetchTimer);
+    // Wait a few seconds so the prefetch doesn't slow down the song you just started.
+    prefetchTimer = setTimeout(() => {
+      const id = nextId();
+      const song = id && App.library.get(id);
+      if (song && id !== st.currentId) {
+        App.library.getSongUrl(song).then(() => App.emit('downloads')).catch((err) => console.warn('Prefetch failed', err));
+      }
+    }, 4000);
+  }
+
+  // ---- Music video picture ------------------------------------------------------------
+  // The picture only runs while you can see it: Now Playing is open and the
+  // app is on screen. It follows the audio, and catches up if it drifts.
+  function videoVisible() {
+    return document.body.classList.contains('np-open') && !document.hidden;
+  }
+  function syncVideo() {
+    if (!video.getAttribute('src')) return;
+    if (!videoVisible() || st.hasVideo === false) {
+      if (!video.paused) video.pause();
+      return;
+    }
+    if (isFinite(audio.currentTime) && Math.abs(video.currentTime - audio.currentTime) > 0.35) video.currentTime = audio.currentTime;
+    if (!audio.paused && video.paused) video.play().catch(() => {});
+    else if (audio.paused && !video.paused) video.pause();
+    // iPhones only load a video once it's played, so if we don't know yet
+    // whether this MP4 has a picture, nudge it to load.
+    if (st.hasVideo === null && audio.paused) video.play().then(() => video.pause()).catch(() => {});
+  }
+  video.addEventListener('loadedmetadata', () => {
+    st.hasVideo = video.videoWidth > 0;
+    App.emit('track');
+    syncVideo();
+  });
+  video.addEventListener('error', () => { if (video.getAttribute('src')) { st.hasVideo = false; App.emit('track'); } });
+  document.addEventListener('visibilitychange', syncVideo);
+
   // ---- Time helpers ---------------------------------------------------------------
   function duration() {
     const m = el();
@@ -353,18 +425,21 @@
   }
   const currentTime = () => (st.srcReady ? el().currentTime : st.resumeAt);
 
-  // ---- Events from the <audio>/<video> elements --------------------------------------
+  // ---- Events from the <audio> element ------------------------------------------------
   function wire(m) {
-    // Ignore events from the element that isn't in use.
-    const active = () => m === el() && st.srcReady;
+    // Ignore events while no song file is loaded (e.g. the silent "unlock" sound).
+    const active = () => st.srcReady;
     m.addEventListener('playing', () => {
       if (!active()) return;
       setStatus('playing');
-      if (!addedToRecent) { addedToRecent = true; App.store.addRecent(st.currentId); }
+      if (!addedToRecent) { addedToRecent = true; App.store.addRecent(st.currentId); schedulePrefetch(); }
+      syncVideo();
+      updatePositionState();
     });
-    m.addEventListener('pause', () => { if (active() && st.status !== 'loading') setStatus('paused'); });
+    m.addEventListener('pause', () => { if (active() && st.status !== 'loading') { setStatus('paused'); syncVideo(); } });
+    m.addEventListener('seeked', () => { if (active()) { syncVideo(); updatePositionState(); } });
     m.addEventListener('waiting', () => { if (active()) App.emit('state'); });
-    m.addEventListener('timeupdate', () => { if (active()) { App.emit('time'); throttledPosition(); } });
+    m.addEventListener('timeupdate', () => { if (active()) { App.emit('time'); throttledPosition(); syncVideo(); } });
     m.addEventListener('loadedmetadata', () => {
       if (!active()) return;
       // Recorded .webm files often don't say how long they are (duration = Infinity).
@@ -383,8 +458,6 @@
       } else {
         App.store.setDuration(st.currentId, m.duration);
       }
-      // Does this file have a picture? (An mp4 can be audio-only.)
-      st.hasVideo = m === video && video.videoWidth > 0;
       App.emit('track');
       App.emit('time');
       updatePositionState();
@@ -402,14 +475,14 @@
     });
   }
   wire(audio);
-  wire(video);
 
   // ---- iPhone/iPad fix: "unlock" audio on your first tap -------------------
   // Safari on iOS only lets a media element start playing if it was first
   // played during a tap. Our songs download first (that takes a moment), so
   // by the time we call play() the tap is "over" and Safari blocks it, which
   // looks like the song keeps pausing. Fix: on the first tap anywhere, we
-  // play a tiny silent sound in both elements. After that, Safari trusts them.
+  // play a tiny silent sound in <audio>. After that, Safari trusts it.
+  // (The video is muted, and muted videos are always allowed to play.)
   const unlocked = new WeakSet();
   const silentUrl = (() => {
     const samples = 400;
@@ -423,7 +496,7 @@
     return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
   })();
   function unlock() {
-    for (const m of [audio, video]) {
+    for (const m of [audio]) {
       // Only unlock an element that isn't busy with a real song.
       if (unlocked.has(m) || m.getAttribute('src')) continue;
       unlocked.add(m);
@@ -440,7 +513,7 @@
         m.muted = wasMuted;
       });
     }
-    if (unlocked.has(audio) && unlocked.has(video)) {
+    if (unlocked.has(audio)) {
       for (const ev of ['touchend', 'click', 'keydown']) document.removeEventListener(ev, unlock, true);
     }
   }
@@ -453,22 +526,26 @@
   // ---- Media Session: lock screen, notification and headphone buttons ----------------
   const ms = 'mediaSession' in navigator ? navigator.mediaSession : null;
 
+  // What the lock screen, Dynamic Island, Control Center, car and headphones
+  // show: title, artist and picture.
   async function updateMediaSession() {
     if (!ms) return;
     const song = currentSong();
     if (!song) { ms.metadata = null; return; }
     const id = song.id;
-    const make = (src, type) => new MediaMetadata({
+    const make = (art) => new MediaMetadata({
       title: song.title,
       artist: song.artist,
       album: st.context.name || 'ibr music',
-      artwork: [{ src, sizes: '512x512', type }],
+      artwork: [{ src: art.src, sizes: art.sizes || '512x512', type: art.type }],
     });
-    ms.metadata = make(placeholderDataUrl(song.title), 'image/png');
-    // Swap in the real cover once it's loaded (if there is one).
-    const cover = await App.library.getCoverUrl(song);
-    if (cover && st.currentId === id) ms.metadata = make(cover, 'image/jpeg');
+    // Show the app logo straight away, then the song's picture once it's ready.
+    ms.metadata = make(App.library.fallbackArtwork());
+    const art = await App.library.artworkFor(song);
+    if (art && st.currentId === id) ms.metadata = make(art);
   }
+  // A song's picture can turn up later (e.g. cover art found inside the MP3).
+  App.on('cover', (id) => { if (id === st.currentId) updateMediaSession(); });
 
   function updateMediaSessionState() {
     if (!ms) return;
@@ -496,8 +573,8 @@
       stop: () => pause(),
       previoustrack: () => prev(),
       nexttrack: () => next(),
-      seekbackward: (d) => seekBy(-(d.seekOffset || 10)),
-      seekforward: (d) => seekBy(d.seekOffset || 10),
+      // No "seek backward/forward 10 s" handlers on purpose: if they exist,
+      // iPhones show ±10 s buttons on the lock screen INSTEAD of ⏮ ⏭.
       seekto: (d) => { seek(d.seekTime); updatePositionState(); },
     };
     for (const [action, fn] of Object.entries(handlers)) {
@@ -508,7 +585,7 @@
   App.player = {
     get state() { return st; },
     get currentId() { return st.currentId; },
-    currentSong, duration, currentTime,
+    currentSong, duration, currentTime, syncVideo,
     restore, playContext, play, pause, togglePlay, next, prev, seek, seekBy,
     setVolume, toggleMute, toggleShuffle, cycleRepeat,
     addToQueue, removeFromUserQueue, clearUserQueue, jumpTo, upcoming,

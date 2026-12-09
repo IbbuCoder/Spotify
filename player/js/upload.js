@@ -11,6 +11,11 @@
    2. Open GitHub's upload page. A button that takes you straight to
       github.com's "Upload files" page for the music/ folder. No token needed,
       but GitHub's website only accepts files up to 25 MB.
+
+   Pictures: each song in the window has a picture slot. If the MP3 already
+   has cover art inside it, that's used automatically; tap it to choose a
+   different image. Pictures are saved to covers/ as "Artist - Title.jpg".
+   The same code powers "Change picture" in every song's ••• menu.
    ========================================================================= */
 (function () {
   'use strict';
@@ -30,6 +35,77 @@
     const title = clean(item.title) || 'Untitled';
     const artist = clean(item.artist);
     return `${artist && artist !== 'Unknown Artist' ? `${artist} - ` : ''}${title}.${item.ext}`;
+  }
+
+  // ---- Pictures --------------------------------------------------------------
+  // Let you pick one image from your device. Resolves to the File, or null.
+  function pickImage() {
+    return new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*';
+      input.addEventListener('change', () => resolve(input.files[0] || null));
+      input.click();
+    });
+  }
+
+  // Shrink a picture to at most 600 x 600 and save it as JPEG. Phone photos
+  // can be 5+ MB; this makes them ~50-150 KB, so they load instantly.
+  async function resizeImage(blob, max = 600) {
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(blob);
+    } catch {
+      throw new Error("That picture couldn't be opened. Try a JPG or PNG.");
+    }
+    const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+  }
+
+  // Save `image` as the picture for the song whose name is `base`
+  // ("Artist - Title"). Replaces an older picture if there was one.
+  async function uploadCover(base, image, oldFile) {
+    const settings = store.getSettings();
+    const path = `covers/${base}.jpg`;
+    const sameFile = oldFile && oldFile.path === path;
+    await App.github.uploadFile(settings, path, image, {
+      sha: sameFile ? oldFile.sha : undefined,
+      message: `${sameFile ? 'Update' : 'Add'} picture for ${base}`,
+    });
+    // An old picture with a different file type (e.g. .png) would compete
+    // with the new one, so remove it.
+    if (oldFile && !sameFile) {
+      await App.github.deleteFile(settings, oldFile.path, oldFile.sha).catch((err) => console.warn(err));
+    }
+  }
+
+  // "Change picture" in a song's ••• menu.
+  async function changeCover(song) {
+    const settings = store.getSettings();
+    if (settings.demo) { toast('Demo mode is on. Turn it off in Settings to change pictures.', 'info', 5000); return; }
+    if (!settings.token) {
+      toast('Changing pictures needs the upload key. Set it up here once, then try again.', 'info', 7000);
+      open();
+      return;
+    }
+    const file = await pickImage();
+    if (!file) return;
+    toast('Saving picture…', 'info', 2500);
+    try {
+      const image = await resizeImage(file);
+      await uploadCover(song.base, image, lib.coverFileFor(song));
+      lib.forgetCovers();
+      await lib.loadLibrary();
+      App.emit('cover', song.id);
+      toast('Picture updated', 'success');
+    } catch (err) {
+      console.error(err);
+      toast(`Couldn't save the picture: ${err.message}`, 'error', 7000);
+    }
   }
 
   function githubUploadUrl(branch) {
@@ -148,7 +224,11 @@
       else if (it.state === 'uploading') status = `<div class="up-bar"><div style="width:${Math.round(it.progress * 100)}%"></div></div>`;
       else if (it.state === 'done') status = '<div class="up-msg ok">✓ Uploaded</div>';
       const locked = busy || it.state === 'done';
+      const pic = it.coverUrl
+        ? `<img src="${esc(it.coverUrl)}" alt="">`
+        : `${icon('add')}<span>Picture</span>`;
       return `<div class="up-item ${it.error ? 'has-error' : ''}" data-i="${i}">
+        <button class="up-pic" data-up="pic" data-i="${i}" ${locked ? 'disabled' : ''} title="Choose a picture (optional)" aria-label="Choose a picture">${pic}</button>
         <div class="up-fields">
           <input class="input" data-field="artist" value="${esc(it.artist)}" placeholder="Artist" aria-label="Artist" ${locked ? 'disabled' : ''}>
           <input class="input" data-field="title" value="${esc(it.title)}" placeholder="Title" aria-label="Title" ${locked ? 'disabled' : ''}>
@@ -171,6 +251,18 @@
         else if (file.size > MAX_UPLOAD_BYTES) it.error = `Too big (${U.formatBytes(file.size)}). Keep songs under 50 MB.`;
         else if (existing.has(buildName(it).toLowerCase())) it.error = 'A song with this name is already in your library. Change the title to add it anyway.';
         items.push(it);
+        // If the MP3 has cover art inside, use it as the song's picture.
+        if (!it.error && info.ext === 'mp3') {
+          lib.readEmbeddedPicture(file)
+            .then((pic) => pic && resizeImage(pic))
+            .then((img) => {
+              if (!img || it.cover) return;
+              it.cover = img;
+              it.coverUrl = URL.createObjectURL(img);
+              if (!busy) drawPicker();
+            })
+            .catch(() => {});
+        }
       }
       drawPicker();
     }
@@ -210,6 +302,12 @@
               if (bar) bar.style.width = `${Math.round(p * 100)}%`;
             },
           });
+          // Then the picture, if the song has one. A failed picture doesn't
+          // undo the song: you can add it later with "Change picture".
+          if (it.cover) {
+            const base = buildName(it).replace(/\.[^.]+$/, '');
+            await uploadCover(base, it.cover).catch((err) => console.warn('Picture upload failed', err));
+          }
           it.state = 'done';
           ok++;
         } catch (err) {
@@ -236,6 +334,19 @@
         case 'close': close(); break;
         case 'remove': items.splice(Number(b.dataset.i), 1); drawPicker(); break;
         case 'start': startUpload(); break;
+        case 'pic': {
+          const it = items[Number(b.dataset.i)];
+          const file = await pickImage();
+          if (!file) return;
+          try {
+            it.cover = await resizeImage(file);
+            it.coverUrl = URL.createObjectURL(it.cover);
+            drawPicker();
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+          break;
+        }
         case 'forget':
           store.saveSettings({ token: '' });
           toast('Token removed from this device');
@@ -253,5 +364,5 @@
     if (e.target.closest('[data-action="upload-songs"]')) open();
   });
 
-  App.upload = { open };
+  App.upload = { open, changeCover };
 })();

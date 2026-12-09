@@ -10,7 +10,7 @@
    It never touches requests to api.github.com (your music + token), those
    go straight to GitHub.
    ========================================================================= */
-const APP_CACHE = 'ibr-app-v2';
+const APP_CACHE = 'ibr-app-v3';
 const APP_FILES = [
   './',
   './index.html',
@@ -25,6 +25,10 @@ const APP_FILES = [
   './js/upload.js',
   './js/app.js',
   './icons/icon.svg',
+  './icons/logo-mark.svg',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/apple-touch-icon.png',
   './manifest.webmanifest',
 ];
 
@@ -33,7 +37,13 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  // Delete saved copies of OLD app versions (never your downloaded songs,
+  // which live in caches with other names).
+  event.waitUntil(
+    caches.keys()
+      .then((names) => Promise.all(names.filter((n) => n.startsWith('ibr-app-') && n !== APP_CACHE).map((n) => caches.delete(n))))
+      .then(() => self.clients.claim())
+  );
 });
 
 self.addEventListener('fetch', (event) => {

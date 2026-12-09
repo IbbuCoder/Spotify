@@ -234,13 +234,19 @@
   // Upload one file into the repo (this creates a commit, just like the
   // "Upload files" page on github.com). Needs a token with
   // "Contents: Read and write". onProgress(0..1) reports the upload.
+  // To REPLACE a file that's already there, pass its current `sha`.
   // Uses XMLHttpRequest instead of fetch() because only XHR can report
   // upload progress.
-  async function uploadFile(settings, path, file, { onProgress } = {}) {
+  async function uploadFile(settings, path, file, { onProgress, sha, message } = {}) {
     const { owner, repo, branch, token } = settings;
     if (!token) throw new GitHubError('auth', 'Uploading needs a token with "Contents: Read and write" access.');
     const content = await fileToBase64(file);
-    const body = JSON.stringify({ message: `Add ${path.split('/').pop()}`, content, ...(branch ? { branch } : {}) });
+    const body = JSON.stringify({
+      message: message || `Add ${path.split('/').pop()}`,
+      content,
+      ...(sha ? { sha } : {}),
+      ...(branch ? { branch } : {}),
+    });
     const url = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodePath(path)}`;
     const res = await new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -270,5 +276,18 @@
     throw await errorFromResponse(res, name);
   }
 
-  App.github = { GitHubError, listFolder, downloadFile, testConnection, getDefaultBranch, uploadFile, MAX_FILE_BYTES };
+  // Delete a file from the repo (used when a song's picture is replaced by
+  // one with a different file type, e.g. .png -> .jpg).
+  async function deleteFile(settings, path, sha) {
+    const { owner, repo, branch, token } = settings;
+    const url = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodePath(path)}`;
+    const res = await safeFetch(url, {
+      method: 'DELETE',
+      headers: { ...headers(token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: `Remove ${path.split('/').pop()}`, sha, ...(branch ? { branch } : {}) }),
+    });
+    if (!res.ok) throw await errorFromResponse(res, `"${path.split('/').pop()}"`);
+  }
+
+  App.github = { GitHubError, listFolder, downloadFile, testConnection, getDefaultBranch, uploadFile, deleteFile, MAX_FILE_BYTES };
 })();
