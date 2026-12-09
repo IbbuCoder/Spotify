@@ -1,6 +1,6 @@
 {
-  "name": "Spotify Add Upgrades",
-  "short_name": "Spotify Add Upgrades",
+  "name": "Spotify",
+  "short_name": "Spotify",
   "start_url": "./#/home",
   "scope": "./",
   "display": "standalone",

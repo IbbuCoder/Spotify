@@ -90,5 +90,5 @@
   });
 
   // Handy for debugging in the browser console: type App and press Enter.
-  console.log('%cSpotify Add Upgrades%c ready. Type "App" in this console to poke around.', 'color:#1ed760;font-weight:bold', '');
+  console.log('%cSpotify%c ready. Type "App" in this console to poke around.', 'color:#1ed760;font-weight:bold', '');
 })();

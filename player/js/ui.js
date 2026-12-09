@@ -596,7 +596,7 @@
     }
     // Show the video instead of the cover when the file has a picture.
     $('#now-playing').classList.toggle('show-video', Boolean(song && st.hasVideo === true));
-    document.title = song ? `${song.title} · ${song.artist}` : 'Spotify Add Upgrades';
+    document.title = song ? `${song.title} · ${song.artist}` : 'Spotify';
     updateLikeButtons();
     updateDownloadButtons();
     updatePlayingRows();
@@ -977,7 +977,7 @@
     const blob = new Blob([JSON.stringify(store.exportData(), null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `spotify-add-upgrades-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `spotify-backup-${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
