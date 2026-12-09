@@ -171,7 +171,7 @@
       const title = titles[e.kind] || 'Something went wrong';
       let body = `<p>${esc(e.message)}</p>`;
       if (e.kind === 'noMusicFolder') {
-        body += `<p>Drop an MP3 or MP4 into <code>music/</code> and push it, then press <b>Refresh library</b>.</p>`;
+        body += `<p>Drop an MP3 or MP4 into <code>music/</code> and push it, then press <b>Refresh library</b>. Or press <b>Add songs</b>.</p>`;
       }
       const showSettings = ['noSettings', 'auth', 'forbidden', 'notFound'].includes(e.kind);
       const buttons = `
@@ -186,7 +186,7 @@
         <h2>Your library is empty</h2>
         <p>Drop an MP3 or MP4 into <code>music/</code> and push it.</p>
         <p class="muted">Name files like <code>Artist - Song Title.mp3</code>. Repo: <code>${esc(settings.owner)}/${esc(settings.repo)}</code>, branch <code>${esc(settings.branch || 'default')}</code>.</p>
-        <div class="message-actions"><button class="btn btn-primary" data-action="refresh">Refresh library</button></div>
+        <div class="message-actions"><button class="btn btn-primary" data-action="upload-songs">Add songs</button><button class="btn btn-ghost" data-action="refresh">Refresh library</button></div>
       </div>`;
     }
     return '';
@@ -394,6 +394,7 @@
         </form>
         <details class="howto">
           <summary>How do I add songs?</summary>
+          <p>Easiest: press <b>Add songs</b> (green button, top right) and follow the steps. Or by hand on github.com:</p>
           <ol>
             <li>On github.com, open your repo and click the <b>music</b> folder.</li>
             <li>Click <b>Add file → Upload files</b>, drag your songs in, then click <b>Commit changes</b>.</li>
@@ -558,7 +559,10 @@
     if (st.status === 'loading') bits.push('<span class="pill">Refreshing…</span>');
     $('#topbar-status').innerHTML = bits.join('');
     const btn = $('#refresh-btn');
-    btn.innerHTML = `${icon('refresh', st.status === 'loading' ? 'spin' : '')}<span>Refresh library</span>`;
+    btn.innerHTML = `${icon('refresh', st.status === 'loading' ? 'spin' : '')}<span class="long-label">Refresh library</span><span class="short-label">Refresh</span>`;
+    const add = $('#add-songs-btn');
+    add.innerHTML = `${icon('add')}<span>Add songs</span>`;
+    add.hidden = s.demo; // nothing to upload to in demo mode
     btn.disabled = st.status === 'loading';
   }
 

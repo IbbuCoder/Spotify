@@ -204,5 +204,71 @@
     return blob;
   }
 
-  App.github = { GitHubError, listFolder, downloadFile, testConnection, MAX_FILE_BYTES };
+  // Which branch is the repo's "default" (where website uploads go)?
+  // One small request; remembered for the rest of the session.
+  let defaultBranchCache = null;
+  async function getDefaultBranch(settings) {
+    if (settings.branch) return settings.branch;
+    const key = `${settings.owner}/${settings.repo}`;
+    if (defaultBranchCache && defaultBranchCache.key === key) return defaultBranchCache.branch;
+    const res = await safeFetch(`${API}/repos/${encodeURIComponent(settings.owner)}/${encodeURIComponent(settings.repo)}`,
+      { headers: headers(settings.token), cache: 'no-store' });
+    if (!res.ok) throw await errorFromResponse(res, `Repo "${key}"`);
+    const branch = (await res.json()).default_branch || 'main';
+    defaultBranchCache = { key, branch };
+    return branch;
+  }
+
+  // Turn a File (picked from your device) into base64 text, which is how
+  // GitHub's API wants file contents sent.
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      // readAsDataURL gives "data:audio/mpeg;base64,AAAA…"; we keep the part after the comma.
+      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+      reader.onerror = () => reject(new Error('Could not read the file from your device.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // Upload one file into the repo (this creates a commit, just like the
+  // "Upload files" page on github.com). Needs a token with
+  // "Contents: Read and write". onProgress(0..1) reports the upload.
+  // Uses XMLHttpRequest instead of fetch() because only XHR can report
+  // upload progress.
+  async function uploadFile(settings, path, file, { onProgress } = {}) {
+    const { owner, repo, branch, token } = settings;
+    if (!token) throw new GitHubError('auth', 'Uploading needs a token with "Contents: Read and write" access.');
+    const content = await fileToBase64(file);
+    const body = JSON.stringify({ message: `Add ${path.split('/').pop()}`, content, ...(branch ? { branch } : {}) });
+    const url = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodePath(path)}`;
+    const res = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', url);
+      for (const [k, v] of Object.entries(headers(token))) xhr.setRequestHeader(k, v);
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      if (onProgress) xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+      // Wrap the XHR answer in a Response so errorFromResponse() can read it.
+      xhr.onload = () => resolve(new Response(xhr.responseText || null, {
+        status: xhr.status,
+        headers: { 'x-ratelimit-remaining': xhr.getResponseHeader('x-ratelimit-remaining') || '', 'x-ratelimit-reset': xhr.getResponseHeader('x-ratelimit-reset') || '' },
+      }));
+      xhr.onerror = () => reject(new GitHubError('network', "Couldn't reach GitHub. Check your internet connection."));
+      xhr.send(body);
+    });
+    if (res.ok) return true;
+    const name = `"${path.split('/').pop()}"`;
+    if (res.status === 422) {
+      throw new GitHubError('exists', `${name} is already in your library. Rename it to upload it again.`);
+    }
+    if (res.status === 403 || res.status === 404) {
+      const err = await errorFromResponse(res, name);
+      if (err.kind === 'rateLimit') throw err;
+      throw new GitHubError('forbidden', 'Your token isn\'t allowed to upload. Edit the token on GitHub and set Contents to "Read and write".');
+    }
+    if (res.status === 413) throw new GitHubError('tooBig', `${name} is too big to upload from here.`);
+    throw await errorFromResponse(res, name);
+  }
+
+  App.github = { GitHubError, listFolder, downloadFile, testConnection, getDefaultBranch, uploadFile, MAX_FILE_BYTES };
 })();

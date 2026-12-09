@@ -27,6 +27,14 @@
   const VIDEO_EXTS = ['mp4', 'm4v', 'webm', 'mov'];
   const IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'gif'];
 
+  // The proper "MIME type" (file type label) for each extension.
+  const MIME = {
+    mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg',
+    oga: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac',
+    mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+  };
+  const mimeFor = (ext) => MIME[ext] || 'application/octet-stream';
+
   const OFFLINE_CACHE = 'ibr-offline';
   const RECENT_CACHE = 'ibr-recent';
   const COVER_CACHE = 'ibr-covers';
@@ -259,7 +267,10 @@
         trimRecentCache().then(refreshCacheStatus);
       }
     }
-    const url = URL.createObjectURL(blob);
+    // GitHub sends files labelled as "unknown binary data". Chrome works it
+    // out anyway, but iPhone Safari needs the real type (audio/mpeg for MP3)
+    // or it may refuse to play / keep stopping. So we re-label it here.
+    const url = URL.createObjectURL(new Blob([blob], { type: mimeFor(song.ext) }));
     rememberUrl(song.id, url);
     return url;
   }
@@ -400,6 +411,7 @@
     hasCover: (song) => Boolean(coverFileFor(song)),
     getCoverUrl, peekCoverUrl, forgetCovers,
     isOffline: (id) => state.offline.has(id),
+    AUDIO_EXTS, VIDEO_EXTS, mimeFor,
     isCached: (id) => state.offline.has(id) || state.cachedRecent.has(id) || songUrls.has(id),
   };
 })();

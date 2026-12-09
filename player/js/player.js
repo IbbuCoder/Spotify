@@ -154,7 +154,10 @@
       } catch (err) {
         if (token !== loadToken) return;
         // Browsers block sound until you've clicked something on the page.
-        if (err.name === 'NotAllowedError') setStatus('paused');
+        if (err.name === 'NotAllowedError') {
+          setStatus('paused');
+          toast('Tap ▶ to start playing');
+        }
         else if (err.name !== 'AbortError') console.warn(err);
       }
     } else {
@@ -400,6 +403,48 @@
   }
   wire(audio);
   wire(video);
+
+  // ---- iPhone/iPad fix: "unlock" audio on your first tap -------------------
+  // Safari on iOS only lets a media element start playing if it was first
+  // played during a tap. Our songs download first (that takes a moment), so
+  // by the time we call play() the tap is "over" and Safari blocks it, which
+  // looks like the song keeps pausing. Fix: on the first tap anywhere, we
+  // play a tiny silent sound in both elements. After that, Safari trusts them.
+  const unlocked = new WeakSet();
+  const silentUrl = (() => {
+    const samples = 400;
+    const buf = new ArrayBuffer(44 + samples * 2);
+    const v = new DataView(buf);
+    const w = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+    w(0, 'RIFF'); v.setUint32(4, 36 + samples * 2, true); w(8, 'WAVEfmt ');
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true);
+    v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, samples * 2, true);
+    return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+  })();
+  function unlock() {
+    for (const m of [audio, video]) {
+      // Only unlock an element that isn't busy with a real song.
+      if (unlocked.has(m) || m.getAttribute('src')) continue;
+      unlocked.add(m);
+      const wasMuted = m.muted;
+      m.muted = true;
+      m.src = silentUrl;
+      m.play().then(() => {
+        if (m.src === silentUrl) { m.pause(); m.removeAttribute('src'); m.load(); }
+        m.muted = wasMuted;
+      }).catch((err) => {
+        // AbortError just means a real song replaced the silent one straight
+        // away, which is fine: the play() call during the tap is what counts.
+        if (err.name === 'NotAllowedError') unlocked.delete(m);
+        m.muted = wasMuted;
+      });
+    }
+    if (unlocked.has(audio) && unlocked.has(video)) {
+      for (const ev of ['touchend', 'click', 'keydown']) document.removeEventListener(ev, unlock, true);
+    }
+  }
+  for (const ev of ['touchend', 'click', 'keydown']) document.addEventListener(ev, unlock, true);
 
   // Save where we are every few seconds, and when the page is closed.
   setInterval(() => { if (st.status === 'playing') persist(); }, 5000);

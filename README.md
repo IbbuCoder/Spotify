@@ -21,17 +21,23 @@ from the address and loads your songs. Works on your phone too (browser menu
 
 ## Add a song
 
-1. On github.com, open this repo → click the **music** folder.
-2. **Add file → Upload files**, drag your songs in, click **Commit changes**.
-   Make sure you're committing to the **main** branch.
-3. In the player, press **Refresh library** (top right). The website can take
-   a minute to update.
+**Easiest:** in the player, press the green **Add songs** button (top right).
+
+- **Upload right here:** pick songs from your phone/computer, check the artist
+  and title, press **Upload**. The first time, it walks you through making a
+  token with **Contents: Read and write** (about 2 minutes, only once per device).
+- **Or open GitHub's upload page:** the same window has a button that opens
+  github.com's upload page already inside `music/`. Drag songs in, press
+  **Commit changes**, then press **Refresh library** in the player.
+
+By hand: on github.com open this repo → **music** folder → **Add file →
+Upload files** → **Commit changes**.
 
 Name files like `Artist - Song Title.mp3` so the artist shows. Without the
 ` - `, the whole name becomes the title and the artist shows "Unknown Artist".
 
 **Size limits:** the GitHub website only accepts files up to **25 MB**.
-GitHub Desktop allows up to 100 MB. Keep songs small; a normal MP3 is 5–10 MB.
+The player's **Add songs** button takes up to 50 MB. Keep songs small; a normal MP3 is 5–10 MB.
 
 ## Token? Not needed
 
