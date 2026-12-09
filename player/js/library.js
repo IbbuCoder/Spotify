@@ -354,61 +354,171 @@
   // ---- Covers -----------------------------------------------------------------
   // A song's picture comes from (first one that exists):
   //   1. covers/Artist - Title.jpg in your repo
-  //   2. the cover art stored INSIDE the MP3 file (most downloaded MP3s have one)
+  //   2. the cover art stored INSIDE the song file (most downloaded songs have one)
   //   3. otherwise: the coloured gradient with the first letter
   const coverFileFor = (song) => state.covers.get(song.base.toLowerCase()) || null;
 
-  // MP3 files keep extra info (title, artist, cover art…) in an "ID3 tag" at
-  // the very start of the file. This reads the picture out of it, if there
-  // is one. Returns a Blob (the image) or null.
-  async function readEmbeddedPicture(blob) {
-    const head = new Uint8Array(await blob.slice(0, 10).arrayBuffer());
-    // Every ID3v2 tag starts with the letters "ID3".
-    if (head.length < 10 || head[0] !== 0x49 || head[1] !== 0x44 || head[2] !== 0x33) return null;
+  // ---- Song info stored INSIDE the file ("tags") -----------------------------
+  // Most downloaded songs carry their own title, artist and cover art inside
+  // the file. readTags() reads them out. It understands:
+  //   • MP3 files  -> an "ID3 tag" at the very start of the file
+  //   • M4A / MP4  -> an "ilst" list inside the file's "moov" box (iTunes style)
+  // Returns { title, artist, picture } (any of them can be missing) or null.
+  async function readTags(blob) {
+    try {
+      const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+      if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) return await readId3(blob, head); // "ID3"
+      if (String.fromCharCode(...head.subarray(4, 8)) === 'ftyp') return await readMp4Tags(blob);      // MP4 family
+    } catch (err) {
+      console.warn('Could not read the info inside the file', err);
+    }
+    return null;
+  }
+
+  // Turn bytes into text. ID3 text says which "encoding" (alphabet code) it
+  // uses in its first byte: 0 = Latin-1, 1 = UTF-16 with a marker, 2 = UTF-16
+  // big-endian, 3 = UTF-8.
+  function decodeText(bytes, enc) {
+    let label = ['windows-1252', 'utf-16', 'utf-16be', 'utf-8'][enc] || 'utf-8';
+    if (enc === 1 && bytes[0] === 0xfe && bytes[1] === 0xff) label = 'utf-16be';
+    if (enc === 1 && bytes[0] === 0xff && bytes[1] === 0xfe) label = 'utf-16le';
+    const text = new TextDecoder(label).decode(bytes);
+    // Several values can be separated by a zero character; keep the first.
+    return text.replace(/^﻿/, '').split('\u0000').find((t) => t.trim()) || '';
+  }
+
+  async function readId3(blob, head) {
     const version = head[3]; // 2, 3 or 4
     // Sizes in the tag header use 7 bits per byte ("syncsafe" numbers).
     const syncsafe = (b, i) => (b[i] << 21) | (b[i + 1] << 14) | (b[i + 2] << 7) | b[i + 3];
     const tagSize = syncsafe(head, 6);
     const b = new Uint8Array(await blob.slice(0, 10 + tagSize).arrayBuffer());
     const u32 = (i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
-    const text = (from, to) => String.fromCharCode(...b.subarray(from, to));
+    const ascii = (from, to) => String.fromCharCode(...b.subarray(from, to));
+    const out = {};
+    let albumArtist = '';
     let pos = 10;
     if (head[5] & 0x40) pos += version === 4 ? syncsafe(b, 10) : u32(10) + 4; // skip "extended header"
-    const end = 10 + tagSize;
+    const end = Math.min(b.length, 10 + tagSize);
 
     while (pos + 10 <= end) {
       // Each piece of info is a "frame": a short name, a size, then the data.
       const idLen = version === 2 ? 3 : 4;
-      const id = text(pos, pos + idLen);
+      const id = ascii(pos, pos + idLen);
       if (!/^[A-Z0-9]+$/.test(id)) break; // reached the padding at the end
       const size = version === 2 ? (b[pos + 3] << 16) | (b[pos + 4] << 8) | b[pos + 5]
         : version === 4 ? syncsafe(b, pos + 4) : u32(pos + 4);
       const start = pos + (version === 2 ? 6 : 10);
-      if (id === 'APIC' || id === 'PIC') {
+      if (size <= 0 || start + size > end) break;
+      const data = b.subarray(start, start + size);
+
+      if (id === 'TIT2' || id === 'TT2') out.title = decodeText(data.subarray(1), data[0]).trim();
+      else if (id === 'TPE1' || id === 'TP1') out.artist = decodeText(data.subarray(1), data[0]).trim();
+      else if (id === 'TPE2' || id === 'TP2') albumArtist = decodeText(data.subarray(1), data[0]).trim();
+      else if ((id === 'APIC' || id === 'PIC') && !out.picture) {
         // Picture frame: text encoding, image type, picture kind, description, then the image.
-        const enc = b[start];
-        let p = start + 1;
+        const enc = data[0];
+        let p = 1;
         let mime;
-        if (id === 'PIC') { mime = `image/${text(p, p + 3).toLowerCase().replace('jpg', 'jpeg')}`; p += 3; }
-        else { const z = b.indexOf(0, p); mime = text(p, z) || 'image/jpeg'; p = z + 1; }
+        if (id === 'PIC') { mime = `image/${ascii(start + 1, start + 4).toLowerCase().replace('jpg', 'jpeg')}`; p = 4; }
+        else { const z = data.indexOf(0, 1); mime = ascii(start + 1, start + z) || 'image/jpeg'; p = z + 1; }
         p += 1; // picture kind (front cover, back cover…)
         // Skip the description, which ends with one zero byte (or two for UTF-16 text).
-        if (enc === 1 || enc === 2) { while (p + 1 < start + size && (b[p] || b[p + 1])) p += 2; p += 2; }
-        else { while (p < start + size && b[p]) p++; p += 1; }
+        if (enc === 1 || enc === 2) { while (p + 1 < size && (data[p] || data[p + 1])) p += 2; p += 2; }
+        else { while (p < size && data[p]) p++; p += 1; }
         if (!mime.includes('/')) mime = `image/${mime.toLowerCase()}`;
-        const img = b.slice(p, start + size);
-        return img.length > 100 ? new Blob([img], { type: mime }) : null;
+        const img = data.slice(p);
+        if (img.length > 100) out.picture = new Blob([img], { type: mime });
       }
       pos = start + size;
     }
-    return null;
+    if (!out.artist && albumArtist) out.artist = albumArtist;
+    return out;
   }
+
+  // MP4/M4A files are made of nested "boxes": 4 bytes size + 4 letters name +
+  // contents. The tags live in moov > udta > meta > ilst.
+  async function readMp4Tags(blob) {
+    // 1. Walk the top-level boxes (reading only their 16-byte headers) to find "moov".
+    let pos = 0;
+    let moov = null;
+    while (pos + 8 <= blob.size) {
+      const h = new DataView(await blob.slice(pos, pos + 16).arrayBuffer());
+      let size = h.getUint32(0);
+      const type = String.fromCharCode(h.getUint8(4), h.getUint8(5), h.getUint8(6), h.getUint8(7));
+      let headerLen = 8;
+      if (size === 1) { size = Number(h.getBigUint64(8)); headerLen = 16; } // very big box
+      else if (size === 0) size = blob.size - pos;                           // runs to the end
+      if (size < headerLen) return null;                                     // broken file
+      if (type === 'moov') {
+        if (size > 64 * 1024 * 1024) return null; // unreasonably big, give up
+        moov = new Uint8Array(await blob.slice(pos + headerLen, pos + size).arrayBuffer());
+        break;
+      }
+      pos += size;
+    }
+    if (!moov) return null;
+
+    const view = new DataView(moov.buffer, moov.byteOffset, moov.byteLength);
+    const name = (i) => String.fromCharCode(moov[i], moov[i + 1], moov[i + 2], moov[i + 3]);
+    // Find a child box called `want` between `from` and `to`. Returns [start of contents, end].
+    function child(from, to, want) {
+      let p = from;
+      while (p + 8 <= to) {
+        const size = view.getUint32(p);
+        if (size < 8 || p + size > to) return null;
+        if (name(p + 4) === want) return [p + 8, p + size];
+        p += size;
+      }
+      return null;
+    }
+    const udta = child(0, moov.length, 'udta');
+    const meta = udta && child(udta[0], udta[1], 'meta');
+    if (!meta) return null;
+    // "meta" normally has 4 extra bytes (version + flags) before its children.
+    const metaStart = name(meta[0] + 4) === 'hdlr' ? meta[0] : meta[0] + 4;
+    const ilst = child(metaStart, meta[1], 'ilst');
+    if (!ilst) return null;
+
+    const out = {};
+    let albumArtist = '';
+    let p = ilst[0];
+    while (p + 8 <= ilst[1]) {
+      const size = view.getUint32(p);
+      if (size < 8 || p + size > ilst[1]) break;
+      const key = name(p + 4); // e.g. "©nam" (the © is byte 0xA9)
+      const data = child(p + 8, p + size, 'data');
+      if (data) {
+        const kind = view.getUint32(data[0]) & 0xffffff; // 1 = text, 13 = JPEG, 14 = PNG
+        const bytes = moov.subarray(data[0] + 8, data[1]);
+        const text = () => new TextDecoder('utf-8').decode(bytes).trim();
+        if (key === '©nam') out.title = text();
+        else if (key === '©ART') out.artist = text();
+        else if (key === 'aART') albumArtist = text();
+        else if (key === 'covr' && !out.picture && bytes.length > 100) {
+          out.picture = new Blob([bytes.slice()], { type: kind === 14 ? 'image/png' : 'image/jpeg' });
+        }
+      }
+      p += size;
+    }
+    if (!out.artist && albumArtist) out.artist = albumArtist;
+    return out;
+  }
+
+  // Just the picture (kept for the code that only needs that).
+  async function readEmbeddedPicture(blob) {
+    const tags = await readTags(blob);
+    return (tags && tags.picture) || null;
+  }
+
+  // File types that can carry tags.
+  const TAGGED_EXTS = ['mp3', 'm4a', 'mp4', 'm4v', 'aac'];
 
   // After a song downloads: if it has no covers/ image, look inside the MP3
   // and save any picture we find, so next time it shows straight away.
   async function findEmbeddedCover(song, blob) {
     const base = song.base.toLowerCase();
-    if (coverFileFor(song) || coverUrls.get(base) || song.ext !== 'mp3') return;
+    if (coverFileFor(song) || coverUrls.get(base) || !TAGGED_EXTS.includes(song.ext)) return;
     try {
       const pic = await readEmbeddedPicture(blob);
       if (!pic) return;
@@ -525,7 +635,7 @@
     loadFromCache, loadLibrary, resort, refreshCacheStatus,
     getSongUrl, downloadForOffline, removeDownload, cacheSizes, clearCache,
     hasCover: (song) => Boolean(coverFileFor(song)) || state.embedded.has(song.id),
-    coverFileFor, readEmbeddedPicture, artworkFor, fallbackArtwork,
+    coverFileFor, readEmbeddedPicture, readTags, artworkFor, fallbackArtwork,
     getCoverUrl, peekCoverUrl, forgetCovers,
     isOffline: (id) => state.offline.has(id),
     AUDIO_EXTS, VIDEO_EXTS, mimeFor,

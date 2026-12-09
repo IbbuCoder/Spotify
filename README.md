@@ -34,7 +34,14 @@ open. With the screen locked an MP4 plays as audio.
 
 ## Add a song
 
-**Easiest:** in the player, press the green **Add songs** button (top right).
+**Easiest:** drag your song files onto the player (anywhere on the page), or
+press the green **Add songs** button (top right).
+
+The player reads the **title, artist and picture stored inside the file**
+(MP3, M4A and MP4 all work, e.g. songs bought on iTunes or downloaded with
+their album info). The file name doesn't matter. If a file has no info inside,
+the name is used instead (`Artist - Song Title.mp3`). You can fix anything
+before pressing **Upload**.
 
 - **Upload right here:** pick songs from your phone/computer, check the artist
   and title, press **Upload**. The first time, it walks you through making a

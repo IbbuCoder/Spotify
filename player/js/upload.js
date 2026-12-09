@@ -12,8 +12,16 @@
       github.com's "Upload files" page for the music/ folder. No token needed,
       but GitHub's website only accepts files up to 25 MB.
 
-   Pictures: each song in the window has a picture slot. If the MP3 already
-   has cover art inside it, that's used automatically; tap it to choose a
+   Song info: most song files carry their own title, artist and cover art
+   inside them (MP3 "ID3 tags", M4A/MP4 "iTunes tags"). When you drop a
+   file, those are filled in automatically. If a file has none, the artist
+   and title are guessed from the file name ("Artist - Title.mp3").
+
+   Drag and drop works anywhere on the page: drop songs on the player and
+   this window opens with them already added.
+
+   Pictures: each song in the window has a picture slot, filled from the
+   cover art inside the file when there is one; tap it to choose a
    different image. Pictures are saved to covers/ as "Artist - Title.jpg".
    The same code powers "Change picture" in every song's ••• menu.
    ========================================================================= */
@@ -113,7 +121,10 @@
     return `https://github.com/${encodeURIComponent(s.owner)}/${encodeURIComponent(s.repo)}/upload/${branch.split('/').map(encodeURIComponent).join('/')}/music`;
   }
 
-  function open() {
+  let current = null; // the open window's addFiles(), so page drops go into it
+
+  function open(initialFiles) {
+    if (current) { if (initialFiles) current(initialFiles); return; }
     const settings = store.getSettings();
     if (settings.demo) {
       toast('Demo mode is on. Turn it off in Settings to add your own songs.', 'info', 5000);
@@ -131,11 +142,12 @@
     let items = [];        // songs picked so far
     let busy = false;      // true while uploading
     let ghBranch = null;   // default branch name, for the GitHub upload page link
+    let waiting = initialFiles ? [...initialFiles] : []; // dropped before the token was set up
 
     // Escape closes the window. Listen on the whole page, because the window
     // re-draws itself and the focused button can disappear.
     const onKey = (e) => { if (e.key === 'Escape') close(); };
-    const shut = () => { document.removeEventListener('keydown', onKey); m.close(); };
+    const shut = () => { document.removeEventListener('keydown', onKey); current = null; m.close(); };
     const close = () => { if (!busy) shut(); };
     document.addEventListener('keydown', onKey);
     m.backdrop.addEventListener('mousedown', (e) => { if (e.target === m.backdrop) close(); });
@@ -157,6 +169,7 @@
     function drawSetup() {
       root.innerHTML = `
         <div class="upload-head"><h2>Add songs</h2><button class="icon-btn" data-up="close" aria-label="Close">${icon('close')}</button></div>
+        ${waiting.length ? `<p class="up-waiting">${waiting.length} song${waiting.length === 1 ? '' : 's'} ready. Do the one-time setup below and ${waiting.length === 1 ? 'it' : 'they'}'ll be added.</p>` : ''}
         <div class="upload-option">
           <h3>Quick way: upload on GitHub</h3>
           <p class="muted">Opens GitHub's upload page, already inside your <code>music</code> folder. Drag your songs in, press <b>Commit changes</b>, then come back and press <b>Refresh library</b>. Files up to 25 MB.</p>
@@ -185,27 +198,29 @@
         store.saveSettings({ token });
         toast('Token saved', 'success');
         drawPicker();
+        if (waiting.length) { const files = waiting; waiting = []; addFiles(files); }
       });
     }
 
     // ---- Screen 2: pick + name + upload ----------------------------------
     function drawPicker() {
       const ready = items.filter((it) => !it.error && it.state !== 'done');
+      const reading = items.some((it) => it.reading);
       root.innerHTML = `
         <div class="upload-head"><h2>Add songs</h2><button class="icon-btn" data-up="close" aria-label="Close" ${busy ? 'disabled' : ''}>${icon('close')}</button></div>
         <label class="drop-zone ${busy ? 'disabled' : ''}">
           <input type="file" multiple accept="audio/*,video/mp4,video/webm,video/quicktime,.mp3,.m4a,.mp4,.wav,.flac,.ogg,.opus,.webm,.mov,.m4v,.aac" ${busy ? 'disabled' : ''} hidden>
           ${icon('note')}
           <b>Tap to choose songs</b>
-          <span class="muted">or drag them here · MP3 or MP4 · up to 50 MB each</span>
+          <span class="muted">or drag them here · MP3, M4A or MP4 · up to 50 MB each</span>
         </label>
         ${items.length ? `
-          <p class="muted small">Check the artist and title. The file is saved as <code>Artist - Title</code>.</p>
+          <p class="muted small">Name, artist and picture are read from inside each file. Fix anything that's wrong; the song is saved as <code>Artist - Title</code>.</p>
           <div class="upload-list">${items.map(itemHtml).join('')}</div>` : ''}
         <div class="modal-actions upload-actions">
           ${ghLink('link-btn')}
           <span class="spacer"></span>
-          <button class="btn btn-primary" data-up="start" ${!ready.length || busy ? 'disabled' : ''}>
+          <button class="btn btn-primary" data-up="start" ${!ready.length || busy || reading ? 'disabled' : ''}>
             ${busy ? '<span class="spinner small"></span> Uploading…' : `Upload ${ready.length || ''} song${ready.length === 1 ? '' : 's'}`}
           </button>
         </div>
@@ -215,15 +230,17 @@
       const zone = $('.drop-zone', root);
       zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
       zone.addEventListener('dragleave', () => zone.classList.remove('over'));
-      zone.addEventListener('drop', (e) => { e.preventDefault(); zone.classList.remove('over'); if (!busy) addFiles(e.dataTransfer.files); });
+      zone.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); zone.classList.remove('over'); if (!busy) addFiles(e.dataTransfer.files); });
     }
 
     function itemHtml(it, i) {
       let status = '';
       if (it.error) status = `<div class="up-msg error">${esc(it.error)}</div>`;
+      else if (it.reading) status = '<div class="up-msg muted">Reading song info…</div>';
+      else if (it.fromTags && it.state === 'ready') status = '<div class="up-msg ok">✓ Info found inside the file</div>';
       else if (it.state === 'uploading') status = `<div class="up-bar"><div style="width:${Math.round(it.progress * 100)}%"></div></div>`;
       else if (it.state === 'done') status = '<div class="up-msg ok">✓ Uploaded</div>';
-      const locked = busy || it.state === 'done';
+      const locked = busy || it.state === 'done' || it.reading;
       const pic = it.coverUrl
         ? `<img src="${esc(it.coverUrl)}" alt="">`
         : `${icon('add')}<span>Picture</span>`;
@@ -241,30 +258,45 @@
       </div>`;
     }
 
-    // Check each picked file and guess artist/title from its name.
+    // "Already in your library?" check, run again whenever the name changes.
+    const existingNames = () => new Set(lib.songs.map((x) => x.name.toLowerCase()));
+    function checkDuplicate(it) {
+      const dup = existingNames().has(buildName(it).toLowerCase());
+      if (dup && !it.error) it.error = 'A song with this name is already in your library. Change the title to add it anyway.';
+      if (!dup && /already in your library/.test(it.error)) it.error = '';
+    }
+
+    // Add picked/dropped files: guess artist/title from the file name first,
+    // then read the real info stored inside the file and use that instead.
     function addFiles(fileList) {
-      const existing = new Set(lib.songs.map((s) => s.name.toLowerCase()));
       for (const file of fileList) {
         const info = U.parseSongName(file.name);
-        const it = { file, ext: info.ext, artist: info.artist === 'Unknown Artist' ? '' : info.artist, title: info.title, state: 'ready', progress: 0, error: '' };
-        if (!SONG_EXTS.includes(info.ext)) it.error = 'Not a song file. Use MP3 or MP4.';
+        const it = { file, ext: info.ext, artist: info.artist === 'Unknown Artist' ? '' : info.artist, title: info.title, state: 'ready', progress: 0, error: '', typed: {} };
+        if (!SONG_EXTS.includes(info.ext)) it.error = 'Not a song file. Use MP3, M4A or MP4.';
         else if (file.size > MAX_UPLOAD_BYTES) it.error = `Too big (${U.formatBytes(file.size)}). Keep songs under 50 MB.`;
-        else if (existing.has(buildName(it).toLowerCase())) it.error = 'A song with this name is already in your library. Change the title to add it anyway.';
         items.push(it);
-        // If the MP3 has cover art inside, use it as the song's picture.
-        if (!it.error && info.ext === 'mp3') {
-          lib.readEmbeddedPicture(file)
-            .then((pic) => pic && resizeImage(pic))
-            .then((img) => {
-              if (!img || it.cover) return;
-              it.cover = img;
-              it.coverUrl = URL.createObjectURL(img);
-              if (!busy) drawPicker();
-            })
-            .catch(() => {});
+        if (!it.error) {
+          it.reading = true;
+          readInfo(it);
         }
       }
       drawPicker();
+    }
+
+    async function readInfo(it) {
+      const tags = await lib.readTags(it.file).catch(() => null);
+      if (tags) {
+        // Only replace what you haven't typed over yourself.
+        if (tags.title && !it.typed.title) { it.title = tags.title; it.fromTags = true; }
+        if (tags.artist && !it.typed.artist) { it.artist = tags.artist; it.fromTags = true; }
+        if (tags.picture && !it.cover) {
+          const img = await resizeImage(tags.picture).catch(() => null);
+          if (img && !it.cover) { it.cover = img; it.coverUrl = URL.createObjectURL(img); it.fromTags = true; }
+        }
+      }
+      it.reading = false;
+      checkDuplicate(it);
+      if (!busy) drawPicker();
     }
 
     // Typing in the artist/title boxes updates the item (and clears the
@@ -274,10 +306,10 @@
       if (!row || !e.target.dataset.field) return;
       const it = items[Number(row.dataset.i)];
       it[e.target.dataset.field] = e.target.value;
+      it.typed[e.target.dataset.field] = true;
       if (/already in your library/.test(it.error)) {
-        const existing = new Set(lib.songs.map((s) => s.name.toLowerCase()));
-        if (!existing.has(buildName(it).toLowerCase())) {
-          it.error = '';
+        checkDuplicate(it);
+        if (!it.error) {
           drawPicker();
           const again = $(`.up-item[data-i="${row.dataset.i}"] [data-field="${e.target.dataset.field}"]`, root);
           if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
@@ -286,7 +318,7 @@
     });
 
     async function startUpload() {
-      const queue = items.filter((it) => !it.error && it.state !== 'done');
+      const queue = items.filter((it) => !it.error && !it.reading && it.state !== 'done');
       if (!queue.length) return;
       busy = true;
       let ok = 0;
@@ -355,9 +387,39 @@
       }
     });
 
-    if (settings.token) drawPicker();
-    else drawSetup();
+    current = (files) => {
+      if (busy) return;
+      if (store.getSettings().token) addFiles(files);
+      else { waiting.push(...files); drawSetup(); }
+    };
+    if (settings.token) {
+      drawPicker();
+      if (waiting.length) { const files = waiting; waiting = []; addFiles(files); }
+    } else drawSetup();
   }
+
+  // ---- Drop songs anywhere on the page ---------------------------------------
+  // While you drag files over the player, a big "Drop to add" overlay shows.
+  // Dropping opens the Add songs window with those files already in it.
+  const overlay = document.createElement('div');
+  overlay.className = 'drop-overlay';
+  overlay.innerHTML = `<div class="drop-overlay-box">${icon('note')}<b>Drop to add songs</b><span>Name, artist and picture are read from the file</span></div>`;
+  document.body.appendChild(overlay);
+  let dragDepth = 0; // dragenter/leave fire for every element, so count them
+  const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  const showOverlay = (on) => {
+    overlay.classList.toggle('show', on && !current && !store.getSettings().demo);
+  };
+  document.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; dragDepth++; showOverlay(true); });
+  document.addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) showOverlay(false); });
+  document.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  document.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); // otherwise the browser would just open the file
+    dragDepth = 0;
+    showOverlay(false);
+    if (e.dataTransfer.files.length) open(e.dataTransfer.files);
+  });
 
   // Any button with data-action="upload-songs" opens the window.
   document.addEventListener('click', (e) => {

@@ -544,3 +544,22 @@ body.np-open .player-bar, body.np-open .tabbar { visibility: hidden; }
   .np-title { font-size: 20px; }
   .np-controls { gap: 18px; }
 }
+
+/* ---- Drop songs anywhere ---- */
+.up-msg.muted { color: var(--muted); }
+.up-waiting { background: rgba(30, 215, 96, .12); color: var(--green); border-radius: var(--radius); padding: 10px 12px; font-weight: 700; margin: 0 0 12px; }
+.drop-overlay {
+  position: fixed; inset: 0; z-index: 900; display: none;
+  align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .72); backdrop-filter: blur(4px);
+  pointer-events: none; /* let the drop reach the page underneath */
+}
+.drop-overlay.show { display: flex; }
+.drop-overlay-box {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 48px 64px; border: 3px dashed var(--green); border-radius: 20px;
+  background: rgba(18, 18, 18, .9); color: var(--text); text-align: center;
+}
+.drop-overlay-box svg { width: 48px; height: 48px; color: var(--green); }
+.drop-overlay-box b { font-size: 24px; }
+.drop-overlay-box span { color: var(--muted); }
