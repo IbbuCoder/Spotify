@@ -716,6 +716,32 @@
     renderTrack();
     player.syncVideo(); // start the music video picture, if there is one
   }
+  // Swipe down on Now Playing to close it (like Spotify / Apple Music).
+  // Ignored when you're dragging the seek bar or the page is scrolled down.
+  function wireSwipeToClose() {
+    const np = $('#now-playing');
+    let startY = null, dy = 0;
+    np.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1 || e.target.closest('input') || np.scrollTop > 0) { startY = null; return; }
+      startY = e.touches[0].clientY; dy = 0;
+      np.classList.add('dragging');
+    }, { passive: true });
+    np.addEventListener('touchmove', (e) => {
+      if (startY === null) return;
+      dy = Math.max(0, e.touches[0].clientY - startY);
+      np.style.transform = dy ? `translateY(${dy}px)` : '';
+    }, { passive: true });
+    const end = () => {
+      if (startY === null) return;
+      startY = null;
+      np.classList.remove('dragging');
+      np.style.transform = '';
+      if (dy > 110) closeNowPlaying();
+    };
+    np.addEventListener('touchend', end);
+    np.addEventListener('touchcancel', end);
+  }
+
   function closeNowPlaying() {
     $('#now-playing').hidden = true;
     document.body.classList.remove('np-open');
@@ -1210,6 +1236,8 @@
     on('#pb-expand', () => openNowPlaying());
     on('#pb-open', () => openNowPlaying());
     on('#np-close', () => closeNowPlaying());
+    on('#np-done', () => closeNowPlaying());
+    wireSwipeToClose();
     on('#pb-like', () => { if (player.currentId) store.toggleLike(player.currentId); });
     on('#np-like', () => { if (player.currentId) store.toggleLike(player.currentId); });
     on('#np-download', async () => {
