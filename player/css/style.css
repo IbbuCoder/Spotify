@@ -503,6 +503,10 @@ body.np-open .player-bar, body.np-open .tabbar { visibility: hidden; }
   .long-label { display: none; }
   .short-label { display: inline; }
   .up-fields { grid-template-columns: 1fr; }
+  /* Phone: picture + name boxes use the full width; size and ✕ go on their own line */
+  .up-item { grid-template-columns: 64px 1fr; }
+  .up-side { grid-column: 1 / -1; justify-content: space-between; }
+  .up-fields .input { font-size: 16px; } /* 16px stops iPhone zooming in when you tap a box */
   .upload-actions { flex-wrap: wrap; }
   .tabbar {
     display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 25;

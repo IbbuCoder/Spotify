@@ -34,6 +34,8 @@ open. With the screen locked an MP4 plays as audio.
 
 ## Add a song
 
+Picture guides: [iPhone](docs/how-to-add-music-iphone.png) · [computer](docs/how-to-add-music-computer.png)
+
 **Easiest:** drag your song files onto the player (anywhere on the page), or
 press the green **Add songs** button (top right).
 
