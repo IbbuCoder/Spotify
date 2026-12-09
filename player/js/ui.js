@@ -185,7 +185,7 @@
         <div class="message-icon">${icon('note')}</div>
         <h2>Your library is empty</h2>
         <p>Drop an MP3 or MP4 into <code>music/</code> and push it.</p>
-        <p class="muted">Name files like <code>Artist - Song Title.mp3</code>. Repo: <code>${esc(settings.owner)}/${esc(settings.repo)}</code>, branch <code>${esc(settings.branch)}</code>.</p>
+        <p class="muted">Name files like <code>Artist - Song Title.mp3</code>. Repo: <code>${esc(settings.owner)}/${esc(settings.repo)}</code>, branch <code>${esc(settings.branch || 'default')}</code>.</p>
         <div class="message-actions"><button class="btn btn-primary" data-action="refresh">Refresh library</button></div>
       </div>`;
     }
@@ -376,8 +376,8 @@
             <input class="input" name="repo" value="${esc(s.repo)}" placeholder="Spotify" required spellcheck="false" autocapitalize="off">
           </label>
           <label>Branch
-            <input class="input" name="branch" value="${esc(s.branch)}" placeholder="main" required spellcheck="false" autocapitalize="off">
-            <small class="muted">Leave this as <code>main</code>.</small>
+            <input class="input" name="branch" value="${esc(s.branch)}" placeholder="Leave empty" spellcheck="false" autocapitalize="off">
+            <small class="muted">Leave empty to use the repo's default branch (where GitHub website uploads go).</small>
           </label>
           <label><span>Token <span class="muted">(optional, leave empty)</span></span>
             <div class="token-row">
@@ -974,7 +974,7 @@
     const next = {
       owner: String(fd.get('owner')).trim(),
       repo: String(fd.get('repo')).trim(),
-      branch: String(fd.get('branch')).trim() || 'main',
+      branch: String(fd.get('branch')).trim(),
       token: String(fd.get('token')).trim(),
     };
     // Looks the status line up fresh each time, because the page may be re-drawn.

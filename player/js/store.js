@@ -64,7 +64,8 @@
     return { owner, repo };
   }
   const DETECTED = detectRepo();
-  const DEFAULT_SETTINGS = { owner: DETECTED.owner, repo: DETECTED.repo, branch: 'main', token: '', demo: false };
+  // branch '' = use the repo's default branch (the one GitHub uploads go to).
+  const DEFAULT_SETTINGS = { owner: DETECTED.owner, repo: DETECTED.repo, branch: '', token: '', demo: false };
 
   function getSettings() {
     const saved = readJson(SETTINGS_KEY, {});
@@ -72,6 +73,9 @@
     // now, so swap the old name for the detected one.
     if (saved.repo === 'ibr-music') saved.repo = DEFAULT_SETTINGS.repo;
     if (saved.owner === '') delete saved.owner;
+    // Older versions forced "main". Use the default branch instead, so songs
+    // uploaded on the GitHub website (which go to the default branch) show up.
+    if (saved.branch === 'main') saved.branch = '';
     return { ...DEFAULT_SETTINGS, ...saved };
   }
   function saveSettings(partial) {

@@ -44,6 +44,10 @@
     }
   }
 
+  // "?ref=branch" picks a branch. With no branch set we leave it off, and
+  // GitHub uses the repo's default branch.
+  const refQuery = (branch) => (branch ? `?ref=${encodeURIComponent(branch)}` : '');
+
   // Each part of a path is encoded so spaces, #, ? etc. in filenames are safe in a URL.
   // "music/AC/DC - T.N.T.mp3" stays split on "/" but "AC DC" -> "AC%20DC".
   const encodePath = (path) => path.split('/').map(encodeURIComponent).join('/');
@@ -103,7 +107,7 @@
   // { name, path, size, sha } for files only (sub-folders are skipped).
   async function listFolder(settings, folder) {
     const { owner, repo, branch, token } = settings;
-    const url = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodePath(folder)}?ref=${encodeURIComponent(branch)}`;
+    const url = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodePath(folder)}${refQuery(branch)}`;
     const res = await safeFetch(url, { headers: headers(token), cache: 'no-store' });
     if (!res.ok) {
       const err = await errorFromResponse(res, `The "${folder}" folder`);
@@ -133,6 +137,7 @@
     }
     if (!res.ok) return errorFromResponse(res, `Repo "${owner}/${repo}"`);
     // The repo exists, so it's the branch or the folder.
+    if (!branch) return new GitHubError('noMusicFolder', `There's no "${folder}/" folder in ${owner}/${repo} yet.`, { folder });
     const branchRes = await safeFetch(`${repoUrl}/branches/${encodeURIComponent(branch)}`, { headers: headers(token), cache: 'no-store' });
     if (branchRes.status === 404) {
       const info = await res.json().catch(() => ({}));
@@ -159,11 +164,11 @@
     let res;
     if (token) {
       // With a token: the API's "raw" download (works for private repos too).
-      const url = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodePath(path)}?ref=${encodeURIComponent(branch)}`;
+      const url = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodePath(path)}${refQuery(branch)}`;
       res = await safeFetch(url, { headers: headers(token, 'application/vnd.github.raw'), signal, cache: 'no-store' });
     } else {
       // No token: GitHub's public file server. No login, no hourly API limit.
-      const url = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodePath(branch)}/${encodePath(path)}`;
+      const url = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${branch ? encodePath(branch) : 'HEAD'}/${encodePath(path)}`; // HEAD = default branch
       res = await safeFetch(url, { signal, cache: 'no-store' });
     }
     if (!res.ok) throw await errorFromResponse(res, `"${path.split('/').pop()}"`);
