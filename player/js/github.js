@@ -289,5 +289,43 @@
     if (!res.ok) throw await errorFromResponse(res, `"${path.split('/').pop()}"`);
   }
 
-  App.github = { GitHubError, listFolder, downloadFile, testConnection, getDefaultBranch, uploadFile, deleteFile, MAX_FILE_BYTES };
+  // Rename / move / delete several files in ONE commit, without downloading
+  // or re-uploading them. Uses GitHub's lower-level "Git Data" API:
+  //   1. find the latest commit on the branch
+  //   2. make a new file tree = old tree + your changes
+  //   3. make a commit with that tree, and move the branch to it
+  // `changes` is a list of { path, sha } — sha = the file's content id
+  // (from the folder listing) to put a file at `path`, or null to delete it.
+  async function commitChanges(settings, message, changes) {
+    const { owner, repo, token } = settings;
+    if (!token) throw new GitHubError('auth', 'This needs your upload token. Set it up in Add songs first.');
+    const base = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git`;
+    const branch = await getDefaultBranch(settings);
+    const call = async (method, url, body, what) => {
+      const res = await safeFetch(url, {
+        method,
+        headers: { ...headers(token), 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        if (res.status === 403 || res.status === 404) {
+          throw new GitHubError('forbidden', 'Your token isn\'t allowed to change files. Edit the token on GitHub and set Contents to "Read and write".');
+        }
+        throw await errorFromResponse(res, what);
+      }
+      return res.json();
+    };
+    const ref = await call('GET', `${base}/ref/heads/${encodePath(branch)}`, null, 'The branch');
+    const head = await call('GET', `${base}/commits/${ref.object.sha}`, null, 'The latest commit');
+    const tree = await call('POST', `${base}/trees`, {
+      base_tree: head.tree.sha,
+      tree: changes.map((c) => ({ path: c.path, mode: '100644', type: 'blob', sha: c.sha })),
+    }, 'The new file list');
+    const commit = await call('POST', `${base}/commits`, { message, tree: tree.sha, parents: [ref.object.sha] }, 'The commit');
+    await call('PATCH', `${base}/refs/heads/${encodePath(branch)}`, { sha: commit.sha }, 'The branch update');
+    return commit.sha;
+  }
+
+  App.github = { GitHubError, listFolder, downloadFile, testConnection, getDefaultBranch, uploadFile, deleteFile, commitChanges, MAX_FILE_BYTES };
 })();

@@ -175,6 +175,8 @@ window.App = window.App || {};
     note: 'M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z',
     playlistAdd: 'M14 10H2v2h12v-2zm0-4H2v2h12V6zm4 8v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zM2 16h8v-2H2v2z',
     image: 'M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z',
+    moon: 'M12.1 3a9 9 0 1 0 8.9 10.6A7 7 0 0 1 12.1 3z',
+    person: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z',
   };
 
   function icon(name, extraClass = '') {

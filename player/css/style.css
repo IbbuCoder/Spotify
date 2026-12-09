@@ -581,3 +581,28 @@ body.np-open .player-bar, body.np-open .tabbar { visibility: hidden; }
 .drop-overlay-box svg { width: 48px; height: 48px; color: var(--green); }
 .drop-overlay-box b { font-size: 24px; }
 .drop-overlay-box span { color: var(--muted); }
+
+/* ---- Artists ---- */
+.artist-link { color: inherit; text-decoration: none; }
+.artist-link:hover { color: var(--text); text-decoration: underline; }
+.ph-artist .ph-art { border-radius: 50%; }
+.ph-artist .ph-art .cover { border-radius: 50%; }
+.ph-artist { background: linear-gradient(180deg, #2a5a3c, transparent); }
+.cover.round { border-radius: 50%; }
+.artist-chips { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+.artist-chip { display: flex; align-items: center; gap: 10px; padding: 6px 16px 6px 6px; border-radius: 999px; background: #ffffff0d; color: var(--text); text-decoration: none; font-weight: 700; }
+.artist-chip:hover { background: #ffffff1a; }
+.artist-chip .cover.sm { width: 44px; height: 44px; }
+.section-sub { margin: -8px 0 12px; font-size: 13px; }
+
+/* ---- Menus: red "danger" items (Delete) ---- */
+.menu button.danger, .menu button.danger .icon { color: var(--red); }
+
+/* ---- Sleep timer ---- */
+.sleep-btn { position: relative; width: auto; min-width: 40px; gap: 4px; display: inline-flex; align-items: center; justify-content: center; }
+.sleep-left { font-size: 11px; font-weight: 800; }
+.edit-form .edit-preview { margin: 0; }
+@media (max-width: 768px) {
+  /* Phones: artist names in rows/cards/mini player are part of the row (no underline) */
+  .song-row .artist-link:hover, .card .artist-link:hover, #player-bar .artist-link:hover { text-decoration: none; color: inherit; }
+}

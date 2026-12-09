@@ -116,6 +116,106 @@
     }
   }
 
+  // ---- Manage songs: edit info + delete ---------------------------------------
+  // Both need the upload token. Returns false (and explains) if it can't go ahead.
+  function canChangeFiles(what) {
+    const settings = store.getSettings();
+    if (settings.demo) { toast(`Demo mode is on. Turn it off in Settings to ${what}.`, 'info', 5000); return false; }
+    if (!settings.token) {
+      toast(`To ${what}, the app needs your upload key. Set it up here once, then try again.`, 'info', 7000);
+      open();
+      return false;
+    }
+    return true;
+  }
+
+  // "Edit info": change a song's artist and/or title. The file on GitHub is
+  // renamed to "Artist - Title.ext" (and its picture in covers/ too), in one
+  // commit. Likes, playlists and play counts follow the song.
+  function editInfo(song) {
+    if (!canChangeFiles('edit songs')) return;
+    const m = U.openModal(`
+      <h2>Edit info</h2>
+      <form class="form edit-form">
+        <label>Title <input class="input" name="title" value="${esc(song.title)}" required autocomplete="off"></label>
+        <label>Artist <input class="input" name="artist" value="${esc(song.artist === 'Unknown Artist' ? '' : song.artist)}" placeholder="Unknown Artist" autocomplete="off"></label>
+        <p class="muted small edit-preview"></p>
+        <p class="up-msg error edit-error" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-edit="cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </form>`);
+    const form = $('.edit-form', m.modal);
+    const err = $('.edit-error', form);
+    const newItem = () => ({ title: form.title.value, artist: form.artist.value, ext: song.ext });
+    const preview = () => { $('.edit-preview', form).textContent = `Saved as: ${buildName(newItem())}`; };
+    preview();
+    form.addEventListener('input', preview);
+    $('[data-edit="cancel"]', form).addEventListener('click', () => m.close());
+    form.title.focus();
+    form.title.select();
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = buildName(newItem());
+      const newPath = `music/${name}`;
+      if (newPath === song.path) { m.close(); return; }
+      // Another song already has this name? (Only a change in capitals is fine.)
+      const clash = lib.songs.find((x) => x.path.toLowerCase() === newPath.toLowerCase() && x.id !== song.id);
+      if (clash) { err.hidden = false; err.textContent = 'Another song already has this name.'; return; }
+      const save = $('button[type=submit]', form);
+      save.disabled = true;
+      save.innerHTML = '<span class="spinner small"></span> Saving…';
+      const newBase = name.replace(/\.[^.]+$/, '');
+      const changes = [{ path: song.path, sha: null }, { path: newPath, sha: song.sha }];
+      const cover = lib.coverFileFor(song);
+      if (cover) {
+        const coverExt = cover.name.split('.').pop();
+        changes.push({ path: cover.path, sha: null }, { path: `covers/${newBase}.${coverExt}`, sha: cover.sha });
+      }
+      try {
+        await App.github.commitChanges(store.getSettings(), `Rename ${song.name} to ${name}`, changes);
+        const oldId = song.id;
+        await lib.loadLibrary();
+        store.renameSongId(oldId, newPath);
+        App.player.renameId(oldId, newPath);
+        m.close();
+        toast('Song updated', 'success');
+      } catch (ex) {
+        console.error(ex);
+        err.hidden = false;
+        err.textContent = ex.message;
+        save.disabled = false;
+        save.textContent = 'Save';
+      }
+    });
+  }
+
+  // "Delete": removes the song (and its picture) from your repo.
+  async function deleteSong(song) {
+    if (!canChangeFiles('delete songs')) return;
+    const ok = await U.confirmDialog('Delete this song?',
+      `"${song.title}" by ${song.artist} will be removed from your library and from GitHub, on every device. (GitHub keeps a copy in the repo's history.)`,
+      'Delete', true);
+    if (!ok) return;
+    const changes = [{ path: song.path, sha: null }];
+    const cover = lib.coverFileFor(song);
+    if (cover) changes.push({ path: cover.path, sha: null });
+    try {
+      // If it's playing right now, move on to the next song first.
+      if (App.player.currentId === song.id) App.player.next();
+      await App.github.commitChanges(store.getSettings(), `Delete ${song.name}`, changes);
+      if (lib.isOffline(song.id)) await lib.removeDownload(song).catch(() => {});
+      store.forgetSong(song.id);
+      await lib.loadLibrary();
+      toast(`Deleted "${song.title}"`, 'success');
+    } catch (ex) {
+      console.error(ex);
+      toast(`Couldn't delete: ${ex.message}`, 'error', 7000);
+    }
+  }
+
   function githubUploadUrl(branch) {
     const s = store.getSettings();
     return `https://github.com/${encodeURIComponent(s.owner)}/${encodeURIComponent(s.repo)}/upload/${branch.split('/').map(encodeURIComponent).join('/')}/music`;
@@ -431,5 +531,5 @@
     if (e.target.closest('[data-action="upload-songs"]')) open();
   });
 
-  App.upload = { open, changeCover };
+  App.upload = { open, changeCover, editInfo, deleteSong };
 })();

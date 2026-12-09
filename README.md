@@ -76,6 +76,18 @@ automatically, or tap the picture square next to a song to choose one.
 **Size limits:** the GitHub website only accepts files up to **25 MB**.
 The player's **Add songs** button takes up to 50 MB. Keep songs small; a normal MP3 is 5–10 MB.
 
+## Extras
+
+- **Edit or delete a song:** tap **•••** on a song → **Edit info** (change the
+  artist or title) or **Delete song**. The file on GitHub is renamed or removed
+  for you, together with its picture. Likes and playlists keep working.
+  Needs the upload key (the same one **Add songs** uses).
+- **Artist pages:** tap an artist's name (in Now Playing, in Search, or
+  ••• → **Go to artist**) to see all their songs, most-played first.
+- **Sleep timer:** the 🌙 button in Now Playing stops the music after 5–60
+  minutes or at the end of the song. Works with the phone locked.
+- **On repeat:** Home shows the songs you've played the most.
+
 ## Token? Not needed
 
 The repo is public, so the player reads it without logging in. GitHub allows

@@ -432,14 +432,14 @@
     m.addEventListener('playing', () => {
       if (!active()) return;
       setStatus('playing');
-      if (!addedToRecent) { addedToRecent = true; App.store.addRecent(st.currentId); schedulePrefetch(); }
+      if (!addedToRecent) { addedToRecent = true; App.store.addRecent(st.currentId); App.store.addPlay(st.currentId); schedulePrefetch(); }
       syncVideo();
       updatePositionState();
     });
     m.addEventListener('pause', () => { if (active() && st.status !== 'loading') { setStatus('paused'); syncVideo(); } });
     m.addEventListener('seeked', () => { if (active()) { syncVideo(); updatePositionState(); } });
     m.addEventListener('waiting', () => { if (active()) App.emit('state'); });
-    m.addEventListener('timeupdate', () => { if (active()) { App.emit('time'); throttledPosition(); syncVideo(); } });
+    m.addEventListener('timeupdate', () => { if (active()) { App.emit('time'); throttledPosition(); syncVideo(); checkSleep(); } });
     m.addEventListener('loadedmetadata', () => {
       if (!active()) return;
       // Recorded .webm files often don't say how long they are (duration = Infinity).
@@ -464,6 +464,8 @@
     });
     m.addEventListener('ended', () => {
       if (!active()) return;
+      // Sleep timer set to "end of this song": stop here.
+      if (sleep.endOfSong) { sleep.endOfSong = false; App.emit('sleep'); setStatus('paused'); toast('Sleep timer: music stopped. Good night 🌙'); return; }
       if (st.repeat === 'one') { m.currentTime = 0; m.play(); return; }
       next(true);
     });
@@ -582,6 +584,44 @@
     }
   }
 
+  // ---- Sleep timer -----------------------------------------------------------
+  // Stops the music after some minutes, or when the current song ends.
+  // Checked on every "timeupdate" (fires a few times a second while playing),
+  // which keeps working on a locked iPhone where normal timers get paused.
+  const sleep = { until: 0, endOfSong: false };
+  function setSleepTimer(minutes) {
+    sleep.until = 0;
+    sleep.endOfSong = false;
+    if (minutes === 'end') sleep.endOfSong = true;
+    else if (minutes > 0) sleep.until = Date.now() + minutes * 60 * 1000;
+    App.emit('sleep');
+  }
+  function checkSleep() {
+    if (sleep.until && Date.now() >= sleep.until) {
+      sleep.until = 0;
+      pause();
+      App.emit('sleep');
+      toast('Sleep timer: music stopped. Good night 🌙');
+    }
+  }
+  // What the sleep button shows: null (off), 'end', or minutes left (rounded up).
+  function sleepStatus() {
+    if (sleep.endOfSong) return 'end';
+    if (sleep.until) return Math.max(1, Math.ceil((sleep.until - Date.now()) / 60000));
+    return null;
+  }
+
+  // ---- A song was renamed on GitHub: update the lists we're playing from ----
+  function renameId(oldId, newId) {
+    const swap = (list) => list.map((x) => (x === oldId ? newId : x));
+    st.context.ids = swap(st.context.ids);
+    st.order = swap(st.order);
+    st.userQueue = swap(st.userQueue);
+    if (st.currentId === oldId) st.currentId = newId;
+    App.emit('queue');
+    App.emit('track');
+  }
+
   App.player = {
     get state() { return st; },
     get currentId() { return st.currentId; },
@@ -589,6 +629,7 @@
     restore, playContext, play, pause, togglePlay, next, prev, seek, seekBy,
     setVolume, toggleMute, toggleShuffle, cycleRepeat,
     addToQueue, removeFromUserQueue, clearUserQueue, jumpTo, upcoming,
+    setSleepTimer, sleepStatus, renameId,
     get volume() { return prefs.volume; },
     get muted() { return prefs.muted; },
   };

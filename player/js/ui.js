@@ -110,7 +110,7 @@
         ${coverHtml(song, 'sm')}
         <div class="sr-text">
           <div class="sr-title">${esc(song.title)}${song.isVideoFile ? `<span class="badge">${esc(song.ext.toUpperCase())}</span>` : ''}</div>
-          <div class="sr-artist">${esc(song.artist)}</div>
+          <div class="sr-artist">${artistLink(song.artist)}</div>
         </div>
         <div class="sr-actions">
           ${likeBtnHtml(song.id)}
@@ -145,7 +145,16 @@
 
   // Song objects for a list of ids, skipping ids that aren't in the library
   // any more (e.g. you deleted the file from GitHub).
+  const countSongs = (n) => `${n} song${n === 1 ? '' : 's'}`;
   const songsFor = (ids) => ids.map((id) => lib.get(id)).filter(Boolean);
+
+  // ---- Artists ----
+  // "#/artist/Name" opens that artist's page. Artist names are links everywhere.
+  const artistHref = (name) => `#/artist/${encodeURIComponent(name)}`;
+  const artistLink = (name) => `<a class="artist-link" href="${esc(artistHref(name))}" data-action="open-artist">${esc(name)}</a>`;
+  const sameArtist = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  // Most played first, then A-Z (like Spotify's "Popular").
+  const byPopular = (a, b) => store.playCount(b.id) - store.playCount(a.id) || a.title.localeCompare(b.title);
 
   // ======================================================================
   //  Status / error messages
@@ -200,22 +209,31 @@
     return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
   }
 
-  function recentSectionHtml() {
-    const recent = songsFor(store.data.recent).slice(0, 8);
-    if (!recent.length) return '';
+  // A row of big song cards (used by "Recently played" and "On repeat").
+  function cardRowHtml(title, songs, listName, sub = '') {
+    if (!songs.length) return '';
     const key = `l${++listCounter}`;
-    lists.set(key, { ids: recent.map((s) => s.id), name: 'Recently played' });
+    lists.set(key, { ids: songs.map((x) => x.id), name: listName });
     return `<section class="section">
-      <h2 class="section-title">Recently played</h2>
+      <h2 class="section-title">${esc(title)}</h2>
+      ${sub ? `<p class="muted section-sub">${esc(sub)}</p>` : ''}
       <div class="card-grid" data-list="${key}">
-        ${recent.map((s, i) => `
-          <div class="card ${player.currentId === s.id ? 'playing' : ''}" data-action="play-row" data-id="${esc(s.id)}" data-index="${i}">
-            <div class="card-art">${coverHtml(s, 'lg')}<span class="card-play">${icon('play')}</span></div>
-            <div class="card-title">${esc(s.title)}</div>
-            <div class="card-sub">${esc(s.artist)}</div>
+        ${songs.map((x, i) => `
+          <div class="card ${player.currentId === x.id ? 'playing' : ''}" data-action="play-row" data-id="${esc(x.id)}" data-index="${i}">
+            <div class="card-art">${coverHtml(x, 'lg')}<span class="card-play">${icon('play')}</span></div>
+            <div class="card-title">${esc(x.title)}</div>
+            <div class="card-sub">${artistLink(x.artist)}</div>
           </div>`).join('')}
       </div>
     </section>`;
+  }
+
+  function recentSectionHtml() {
+    const recent = songsFor(store.data.recent).slice(0, 8);
+    // "On repeat": the songs you've played most (at least 3 times).
+    const top = lib.songs.filter((x) => store.playCount(x.id) >= 3).sort(byPopular).slice(0, 8);
+    return cardRowHtml('Recently played', recent, 'Recently played')
+      + cardRowHtml('On repeat', top, 'On repeat', 'The songs you play the most');
   }
 
   function renderHome() {
@@ -255,7 +273,16 @@
     }
     const found = lib.songs.filter((s) => matches(s, q));
     if (!found.length) return `<div class="empty-small">No songs match “${esc(q)}”.</div>`;
-    return `<h2 class="section-title">Songs <span class="count">${found.length}</span></h2>${songListHtml(found, `Search: ${q}`)}`;
+    // Artists whose name matches get a round button that opens their page.
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const artists = [...new Set(lib.songs.map((x) => x.artist))]
+      .filter((a) => a !== 'Unknown Artist' && words.every((w) => a.toLowerCase().includes(w)));
+    const artistsHtml = artists.length ? `<h2 class="section-title">Artists</h2>
+      <div class="artist-chips">${artists.map((a) => {
+        const pic = lib.songs.find((x) => sameArtist(x.artist, a) && lib.hasCover(x)) || lib.songs.find((x) => sameArtist(x.artist, a));
+        return `<a class="artist-chip" href="${esc(artistHref(a))}">${coverHtml(pic, 'sm round')}<span>${esc(a)}</span></a>`;
+      }).join('')}</div>` : '';
+    return `${artistsHtml}<h2 class="section-title">Songs <span class="count">${found.length}</span></h2>${songListHtml(found, `Search: ${q}`)}`;
   }
 
   function renderSearch(param) {
@@ -347,6 +374,24 @@
       ${listButtonsHtml(p.name, songs, extra)}
       ${songs.length > 1 ? '<p class="muted hint">Drag the ☰ handle to reorder.</p>' : ''}
       ${songListHtml(songs, p.name, { playlistId: p.id, draggable: true, emptyText: 'This playlist is empty. Press “Add songs”, or use ••• → Add to playlist on any song.' })}`;
+  }
+
+  function renderArtist(name) {
+    const songs = lib.songs.filter((x) => sameArtist(x.artist, name)).sort(byPopular);
+    if (!songs.length) {
+      if (lib.state.status === 'loading') return libraryMessageHtml() || '<div class="message"><div class="spinner"></div></div>';
+      return `<div class="message"><h2>No songs by ${esc(name)}</h2><p>They may have been renamed or deleted.</p><a class="btn btn-primary" href="#/home">Back home</a></div>`;
+    }
+    const realName = songs[0].artist;
+    const plays = songs.reduce((n, x) => n + store.playCount(x.id), 0);
+    // Header picture: the first of their songs that has one.
+    const pic = songs.find((x) => lib.hasCover(x)) || songs[0];
+    const sub = `${songs.length} song${songs.length === 1 ? '' : 's'}${plays ? ` · ${plays} play${plays === 1 ? '' : 's'}` : ''}`;
+    return `
+      ${pageHeaderHtml({ kind: 'Artist', title: realName, sub, art: coverHtml(pic, 'fill'), cls: 'ph-artist' })}
+      ${listButtonsHtml(realName, songs)}
+      <h2 class="section-title">Popular</h2>
+      ${songListHtml(songs, realName)}`;
   }
 
   function renderSettings() {
@@ -487,6 +532,7 @@
     const pages = {
       home: renderHome, search: renderSearch, library: renderLibrary, liked: renderLiked,
       downloads: renderDownloads, playlist: renderPlaylist, settings: renderSettings,
+      artist: renderArtist,
     };
     const page = pages[route.name] || renderHome;
     const main = $('#main');
@@ -535,7 +581,7 @@
     $('#sidebar-lib').innerHTML = `
       <a class="side-item" href="#/liked" data-href>
         <div class="side-art liked-art">${icon('heartFilled')}</div>
-        <div><div class="side-title">Liked Songs</div><div class="side-sub">${songsFor(store.data.liked).length} songs</div></div>
+        <div><div class="side-title">Liked Songs</div><div class="side-sub">${countSongs(songsFor(store.data.liked).length)}</div></div>
       </a>
       <a class="side-item" href="#/downloads" data-href>
         <div class="side-art downloads-art">${icon('downloaded')}</div>
@@ -544,7 +590,7 @@
       ${pls.map((p) => `
         <a class="side-item" href="#/playlist/${encodeURIComponent(p.id)}" data-href>
           <div class="side-art">${playlistArt(p)}</div>
-          <div><div class="side-title">${esc(p.name)}</div><div class="side-sub">Playlist · ${songsFor(p.songs).length} songs</div></div>
+          <div><div class="side-title">${esc(p.name)}</div><div class="side-sub">Playlist · ${countSongs(songsFor(p.songs).length)}</div></div>
         </a>`).join('')}`;
     hydrateCovers($('#sidebar-lib'));
     updateNav();
@@ -582,11 +628,11 @@
     } else {
       $('#pb-cover').innerHTML = coverHtml(song, 'sm');
       $('#pb-title').textContent = song.title;
-      $('#pb-artist').textContent = song.artist;
+      $('#pb-artist').innerHTML = artistLink(song.artist);
       $('#pb-like').hidden = false;
       $('#np-cover').innerHTML = coverHtml(song, 'fill');
       $('#np-title').textContent = song.title;
-      $('#np-artist').textContent = song.artist;
+      $('#np-artist').innerHTML = artistLink(song.artist);
       $('#np-context').textContent = st.fromUserQueue ? 'Your queue' : (st.context.name || 'Your library');
       // Blurry coloured background in Now Playing, based on the song.
       const [c1] = U.gradientColors(song.title);
@@ -815,7 +861,9 @@
         <button role="menuitem" data-menu="download">${icon(offline ? 'downloaded' : 'download')} ${offline ? 'Remove download' : 'Download for offline'}</button>
         ${playlistId ? `<button role="menuitem" data-menu="remove-from-playlist">${icon('trash')} Remove from this playlist</button>` : ''}
         <button role="menuitem" data-menu="picture">${icon('image')} Change picture</button>
-        <button role="menuitem" data-menu="artist">${icon('search')} More by ${esc(song.artist)}</button>
+        <button role="menuitem" data-menu="artist">${icon('person')} Go to artist</button>
+        <button role="menuitem" data-menu="edit">${icon('edit')} Edit info</button>
+        <button role="menuitem" data-menu="delete" class="danger">${icon('trash')} Delete song</button>
         <div class="menu-sep">Add to playlist</div>
         <button role="menuitem" data-menu="new-playlist">${icon('add')} New playlist…</button>
         ${pls.map((p) => `<button role="menuitem" data-menu="add-to" data-pid="${esc(p.id)}">${icon('playlistAdd')} ${esc(p.name)}${p.songs.includes(songId) ? ' <span class="muted">(added)</span>' : ''}</button>`).join('')}
@@ -846,7 +894,9 @@
           store.removeFromPlaylist(playlistId, songId);
           toast(`Removed from ${store.getPlaylist(playlistId).name}`);
           break;
-        case 'artist': location.hash = `#/search?q=${encodeURIComponent(song.artist)}`; break;
+        case 'artist': closeNowPlaying(); location.hash = artistHref(song.artist); break;
+        case 'edit': App.upload.editInfo(song); break;
+        case 'delete': App.upload.deleteSong(song); break;
         case 'picture': App.upload.changeCover(song); break;
         case 'new-playlist': {
           const name = await U.promptDialog('New playlist', `My playlist #${pls.length + 1}`, 'Create');
@@ -865,6 +915,50 @@
       }
     });
   }
+
+  // ======================================================================
+  //  Sleep timer
+  // ======================================================================
+  function renderSleep() {
+    const st = player.sleepStatus();
+    const label = st === 'end' ? 'End' : st ? `${st}m` : '';
+    for (const id of ['#np-sleep', '#pb-sleep']) {
+      const b = $(id);
+      if (!b) continue;
+      b.innerHTML = `${icon('moon')}${label ? `<span class="sleep-left">${label}</span>` : ''}`;
+      b.classList.toggle('on', Boolean(st));
+      b.title = st === 'end' ? 'Sleep timer: end of this song' : st ? `Sleep timer: ${st} min left` : 'Sleep timer';
+    }
+  }
+
+  function openSleepMenu(anchor) {
+    const st = player.sleepStatus();
+    const opts = [[5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [45, '45 minutes'], [60, '1 hour'], ['end', 'End of this song']];
+    $('#menu-root').innerHTML = `
+      <div class="menu-backdrop" data-action="close-menu"></div>
+      <div class="menu sleep-menu" role="menu">
+        <div class="menu-head"><b>Sleep timer</b><span>${st ? (st === 'end' ? 'Stops when this song ends' : `Stops in ${st} min`) : 'Stop the music after…'}</span></div>
+        ${opts.map(([v, t]) => `<button role="menuitem" data-sleep="${v}">${icon('moon')} ${t}</button>`).join('')}
+        ${st ? `<button role="menuitem" data-sleep="0" class="danger">${icon('close')} Turn off timer</button>` : ''}
+      </div>`;
+    const menu = $('#menu-root .menu');
+    const r = anchor.getBoundingClientRect();
+    let left = Math.min(Math.max(8, r.left + r.width / 2 - menu.offsetWidth / 2), innerWidth - menu.offsetWidth - 8);
+    let top = r.top - menu.offsetHeight - 6;
+    if (top < 8) top = r.bottom + 6;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    menu.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-sleep]');
+      if (!b) return;
+      closeMenu();
+      const v = b.dataset.sleep;
+      player.setSleepTimer(v === 'end' ? 'end' : Number(v));
+      if (v === '0') toast('Sleep timer off');
+      else toast(v === 'end' ? 'Music will stop when this song ends' : `Music will stop in ${b.textContent.trim()}`, 'success');
+    });
+  }
+  App.on('sleep', renderSleep);
 
   // ======================================================================
   //  "Add songs" picker for playlists
@@ -1047,13 +1141,27 @@
 
   // ---- One click listener for the whole app ----
   document.addEventListener('click', async (e) => {
-    const target = e.target.closest('[data-action]');
+    let target = e.target.closest('[data-action]');
     if (!target) return;
+    // On phones, tapping a song row / card / the mini player should play or
+    // open it, even if your finger lands on the artist name. So there the
+    // artist name acts like the rest of the row instead of being a link.
+    if (target.dataset.action === 'open-artist' && window.matchMedia('(max-width: 768px)').matches
+        && target.closest('.song-row, .card, #player-bar')) {
+      e.preventDefault();
+      target = target.parentElement.closest('[data-action]');
+      if (!target) return;
+    }
     const action = target.dataset.action;
     const listEl = target.closest('[data-list]');
     const list = listEl ? lists.get(listEl.dataset.list) : null;
 
     switch (action) {
+      case 'open-artist':
+        if (e.defaultPrevented) return; // already handled (the mini player on phones)
+        // Otherwise it's a normal link: the browser opens the page. Just get Now Playing out of the way.
+        if (!$('#now-playing').hidden) closeNowPlaying();
+        return;
       case 'play-row': {
         if (!list) return;
         const id = target.dataset.id;
@@ -1248,9 +1356,16 @@
       } else lib.downloadForOffline(song);
     });
     on('#np-more', (e) => { if (player.currentId) openSongMenu(player.currentId, e.currentTarget); });
+    on('#np-sleep', (e) => openSleepMenu(e.currentTarget));
+    on('#pb-sleep', (e) => openSleepMenu(e.currentTarget));
+    renderSleep();
+    setInterval(renderSleep, 20000); // keep "12m" counting down
     // On phones, tapping the mini player (not a button) opens Now Playing.
     $('#player-bar').addEventListener('click', (e) => {
-      if (window.matchMedia('(max-width: 768px)').matches && !e.target.closest('button, input')) openNowPlaying();
+      if (window.matchMedia('(max-width: 768px)').matches && !e.target.closest('button, input')) {
+        e.preventDefault(); // the artist name in it is a link; here it should just open Now Playing
+        openNowPlaying();
+      }
     });
     on('#sb-new-playlist', () => newPlaylist());
     on('#refresh-btn', () => refreshLibrary());

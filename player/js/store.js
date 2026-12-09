@@ -99,6 +99,7 @@
       queue: null,      // saved queue so it survives a reload (see player.js)
       prefs: { volume: 0.8, muted: false, shuffle: false, repeat: 'off', sort: 'title' },
       durations: {},    // songId -> length in seconds (learned when a song loads)
+      plays: {},        // songId -> how many times you've played it (for "On repeat")
     };
   }
 
@@ -126,6 +127,38 @@
     data.recent = [id, ...data.recent.filter((x) => x !== id)].slice(0, 30);
     save();
     App.emit('recent');
+  }
+
+  // ---- Play counts (for "On repeat" and artist pages) ----
+  function addPlay(id) {
+    data.plays[id] = (data.plays[id] || 0) + 1;
+    save();
+  }
+  const playCount = (id) => data.plays[id] || 0;
+
+  // ---- A song was renamed or deleted on GitHub ----
+  // Songs are remembered by their path ("music/Artist - Title.mp3"), so a
+  // rename has to update every list that mentions the old path.
+  function renameSongId(oldId, newId) {
+    const swap = (list) => list.map((x) => (x === oldId ? newId : x));
+    data.liked = swap(data.liked);
+    data.recent = swap(data.recent);
+    for (const p of data.playlists) p.songs = swap(p.songs);
+    for (const map of [data.durations, data.plays]) {
+      if (oldId in map) { map[newId] = map[oldId]; delete map[oldId]; }
+    }
+    save();
+    ['liked', 'playlists', 'recent'].forEach((e) => App.emit(e));
+  }
+  function forgetSong(id) {
+    const drop = (list) => list.filter((x) => x !== id);
+    data.liked = drop(data.liked);
+    data.recent = drop(data.recent);
+    for (const p of data.playlists) p.songs = drop(p.songs);
+    delete data.durations[id];
+    delete data.plays[id];
+    save();
+    ['liked', 'playlists', 'recent'].forEach((e) => App.emit(e));
   }
 
   // ---- Playlists ----
@@ -212,6 +245,7 @@
       queue: data.queue,
       prefs: data.prefs,
       durations: data.durations,
+      plays: data.plays,
     };
   }
 
@@ -236,6 +270,7 @@
       queue: obj.queue && typeof obj.queue === 'object' ? obj.queue : null,
       prefs: { ...base.prefs, ...(obj.prefs || {}) },
       durations: obj.durations && typeof obj.durations === 'object' ? obj.durations : {},
+      plays: obj.plays && typeof obj.plays === 'object' ? obj.plays : {},
     };
   }
 
@@ -249,7 +284,7 @@
   App.store = {
     get data() { return data; },
     getSettings, saveSettings, hasGithubSettings,
-    isLiked, toggleLike, addRecent,
+    isLiked, toggleLike, addRecent, addPlay, playCount, renameSongId, forgetSong,
     getPlaylist, createPlaylist, renamePlaylist, deletePlaylist,
     addToPlaylist, removeFromPlaylist, movePlaylistSong,
     saveQueue, setPref, setDuration,
