@@ -536,7 +536,7 @@
     const make = (art) => new MediaMetadata({
       title: song.title,
       artist: song.artist,
-      album: st.context.name || 'ibr music',
+      album: st.context.name || 'Spotify Add Upgrades',
       artwork: [{ src: art.src, sizes: art.sizes || '512x512', type: art.type }],
     });
     // Show the app logo straight away, then the song's picture once it's ready.

@@ -158,7 +158,7 @@
   // the folder listing, used when GitHub doesn't tell us the length.
   async function downloadFile(settings, path, { signal, onProgress, knownSize } = {}) {
     if (knownSize > MAX_FILE_BYTES) {
-      throw new GitHubError('tooBig', `"${path.split('/').pop()}" is ${App.util.formatBytes(knownSize)}. GitHub can't send files over 100 MB. Make it smaller (see the ibr-music README).`);
+      throw new GitHubError('tooBig', `"${path.split('/').pop()}" is ${App.util.formatBytes(knownSize)}. GitHub can't send files over 100 MB. Make it smaller (see the README).`);
     }
     const { owner, repo, branch, token } = settings;
     let res;

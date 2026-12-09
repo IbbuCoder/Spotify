@@ -1,4 +1,4 @@
-# ibr music: a personal Spotify-style player
+# Spotify Add Upgrades: a personal Spotify-style player
 
 Everything lives in this one repo:
 
@@ -21,7 +21,7 @@ from the address and loads your songs.
 ### On iPhone (lock screen + Dynamic Island)
 
 1. Open the link in **Safari** → **Share** → **Add to Home Screen**. You get
-   the ibr music icon and it opens full-screen like a real app.
+   the Spotify Add Upgrades icon and it opens full-screen like a real app.
 2. Press play once. After that the song keeps going when you lock the phone
    or switch apps, and the lock screen / Dynamic Island / Control Center show
    the song name, artist and picture with ⏮ ⏯ ⏭ and a seek bar.
