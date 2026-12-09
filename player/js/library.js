@@ -60,7 +60,7 @@
   // address like blob:http://localhost/1234 that points at data in memory,
   // which <audio> and <img> can use just like a normal URL.
   const songUrls = new Map(); // id -> url   (only the last few, they use RAM)
-  const coverUrls = new Map(); // base -> url | null (null = no cover)
+  const coverUrls = new Map(); // coverKey(song) -> url | null (null = no cover)
   const MAX_SONGS_IN_MEMORY = 4;
 
   const isDemo = () => App.store.getSettings().demo;
@@ -122,6 +122,7 @@
   }
 
   let loadingPromise = null;
+  let changedCovers = [];
   // Read the music/ folder for real. Safe to call many times.
   function loadLibrary() {
     if (loadingPromise) return loadingPromise;
@@ -149,8 +150,11 @@
           files = musicFiles;
           coverFiles = covers;
         }
+        const before = new Map(state.songs.map((x) => [x.id, coverKey(x)]));
         setSongs(files, coverFiles);
         App.store.setCachedLibrary(files, coverFiles);
+        // Songs whose picture changed (new, replaced or removed) get redrawn.
+        changedCovers = state.songs.filter((x) => before.has(x.id) && before.get(x.id) !== coverKey(x)).map((x) => x.id);
         state.status = 'ready';
         state.fromCache = false;
         await refreshCacheStatus();
@@ -164,6 +168,7 @@
       } finally {
         loadingPromise = null;
         App.emit('library');
+        for (const id of changedCovers.splice(0)) App.emit('cover', id);
       }
     })();
     return loadingPromise;
@@ -357,6 +362,16 @@
   //   2. the cover art stored INSIDE the song file (most downloaded songs have one)
   //   3. otherwise: the coloured gradient with the first letter
   const coverFileFor = (song) => state.covers.get(song.base.toLowerCase()) || null;
+  // Same, from a name like "Artist - Title" (also finds leftover pictures of deleted songs).
+  const coverFileForName = (base) => state.covers.get(String(base).toLowerCase()) || null;
+
+  // Loaded pictures are remembered under the song name PLUS the picture's
+  // version (its sha). When you change a picture its sha changes, so the old
+  // one is never shown again by mistake.
+  function coverKey(song) {
+    const file = coverFileFor(song);
+    return `${song.base.toLowerCase()}|${file ? file.sha : `inside:${song.sha || ''}`}`;
+  }
 
   // ---- Song info stored INSIDE the file ("tags") -----------------------------
   // Most downloaded songs carry their own title, artist and cover art inside
@@ -517,14 +532,14 @@
   // After a song downloads: if it has no covers/ image, look inside the MP3
   // and save any picture we find, so next time it shows straight away.
   async function findEmbeddedCover(song, blob) {
-    const base = song.base.toLowerCase();
-    if (coverFileFor(song) || coverUrls.get(base) || !TAGGED_EXTS.includes(song.ext)) return;
+    const key = coverKey(song);
+    if (coverFileFor(song) || coverUrls.get(key) || !TAGGED_EXTS.includes(song.ext)) return;
     try {
       const pic = await readEmbeddedPicture(blob);
       if (!pic) return;
       await cachePut(COVER_CACHE, cacheKey('embedded', song), pic);
       state.embedded.add(song.id);
-      coverUrls.set(base, URL.createObjectURL(pic));
+      coverUrls.set(key, URL.createObjectURL(pic));
       App.emit('cover', song.id);
     } catch (err) {
       console.warn('Could not read the picture inside', song.name, err);
@@ -547,7 +562,7 @@
 
   // Returns a blob URL for the song's cover, or null if it has none.
   function getCoverUrl(song) {
-    const base = song.base.toLowerCase();
+    const base = coverKey(song);
     if (coverUrls.has(base)) return Promise.resolve(coverUrls.get(base));
     const file = coverFileFor(song);
     if (!file) {
@@ -587,7 +602,7 @@
   }
 
   // Already-loaded cover URL (or undefined), without starting a download.
-  const peekCoverUrl = (song) => coverUrls.get(song.base.toLowerCase());
+  const peekCoverUrl = (song) => coverUrls.get(coverKey(song));
 
   // After a refresh, forget covers so changed images are picked up.
   function forgetCovers() {
@@ -618,7 +633,7 @@
     if (file && !s.demo && !s.token) {
       const encode = (p) => p.split('/').map(encodeURIComponent).join('/');
       return {
-        src: `https://raw.githubusercontent.com/${encodeURIComponent(s.owner)}/${encodeURIComponent(s.repo)}/${s.branch ? encode(s.branch) : 'HEAD'}/${encode(file.path)}`,
+        src: `https://raw.githubusercontent.com/${encodeURIComponent(s.owner)}/${encodeURIComponent(s.repo)}/${s.branch ? encode(s.branch) : 'HEAD'}/${encode(file.path)}?v=${encodeURIComponent((file.sha || '').slice(0, 12))}`,
         type: ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg',
       };
     }
@@ -635,7 +650,7 @@
     loadFromCache, loadLibrary, resort, refreshCacheStatus,
     getSongUrl, downloadForOffline, removeDownload, cacheSizes, clearCache,
     hasCover: (song) => Boolean(coverFileFor(song)) || state.embedded.has(song.id),
-    coverFileFor, readEmbeddedPicture, readTags, artworkFor, fallbackArtwork,
+    coverFileFor, coverFileForName, readEmbeddedPicture, readTags, artworkFor, fallbackArtwork,
     getCoverUrl, peekCoverUrl, forgetCovers,
     isOffline: (id) => state.offline.has(id),
     AUDIO_EXTS, VIDEO_EXTS, mimeFor,

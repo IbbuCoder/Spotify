@@ -338,7 +338,12 @@
           // undo the song: you can add it later with "Change picture".
           if (it.cover) {
             const base = buildName(it).replace(/\.[^.]+$/, '');
-            await uploadCover(base, it.cover).catch((err) => console.warn('Picture upload failed', err));
+            // A leftover picture with this name (e.g. the song was deleted
+            // and added again) gets replaced instead of blocking the upload.
+            await uploadCover(base, it.cover, lib.coverFileForName(base)).catch((err) => {
+              console.warn('Picture upload failed', err);
+              toast(`Song added, but its picture didn't save: ${err.message}. Use ••• → Change picture.`, 'error', 8000);
+            });
           }
           it.state = 'done';
           ok++;

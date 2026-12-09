@@ -1308,9 +1308,10 @@
   App.on('downloadProgress', (id) => updateDownloadButtons(id));
   // A picture turned up for a song (e.g. cover art found inside the MP3, or
   // you changed it): put it into every copy of that song's cover on screen.
-  App.on('cover', (id) => {
+  App.on('cover', async (id) => {
     const song = lib.get(id);
-    const url = song && lib.peekCoverUrl(song);
+    // Not loaded yet (e.g. the picture was just changed)? Load it now.
+    const url = song && (lib.peekCoverUrl(song) || (lib.hasCover(song) ? await lib.getCoverUrl(song) : null));
     for (const el of $$('.cover[data-song]')) {
       if (el.dataset.song !== id) continue;
       const img = el.querySelector('img');
