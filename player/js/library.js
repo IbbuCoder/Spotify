@@ -59,16 +59,25 @@
   // In-memory blob URLs for this session. A "blob URL" is a temporary
   // address like blob:http://localhost/1234 that points at data in memory,
   // which <audio> and <img> can use just like a normal URL.
-  const songUrls = new Map(); // id -> url   (only the last few, they use RAM)
+  const songUrls = new Map(); // id -> { url, sha }   (only the last few, they use RAM)
   const coverUrls = new Map(); // coverKey(song) -> url | null (null = no cover)
   const MAX_SONGS_IN_MEMORY = 4;
 
   const isDemo = () => App.store.getSettings().demo;
 
   // ---- Building song objects ----------------------------------------------
+  // data/song-info.json in your repo: extra facts about each song, saved under
+  // the file's fingerprint (sha): { album, added (date), lufs (loudness) }.
+  const INFO_FILE = 'data/song-info.json';
+  let songInfo = {};
+
   function toSong(file) {
     const info = parseSongName(file.name);
+    const extra = songInfo[file.sha] || {};
     return {
+      album: typeof extra.album === 'string' ? extra.album : '',
+      added: Date.parse(extra.added) || 0,
+      lufs: typeof extra.lufs === 'number' ? extra.lufs : null,
       id: file.path,          // e.g. "music/Artist - Title.mp3" (stable across devices)
       name: file.name,
       path: file.path,
@@ -104,6 +113,9 @@
     }
   }
 
+  // "Loser - Single" -> "Loser", "DECIDE (Deluxe)" stays as it is.
+  const tidyAlbum = (name) => String(name || '').replace(/ - (Single|EP)$/i, '').replace(/ \(Original Motion Picture Soundtrack\)/i, '').trim();
+
   function resort() {
     state.songs = sortSongs(state.songs);
     App.emit('library');
@@ -114,6 +126,7 @@
   function loadFromCache() {
     const saved = App.store.getCachedLibrary();
     if (!saved) return false;
+    songInfo = saved.info || {};
     setSongs(saved.songs || [], saved.covers || []);
     state.status = 'ready';
     state.fromCache = true;
@@ -124,8 +137,10 @@
   let loadingPromise = null;
   let changedCovers = [];
   // Read the music/ folder for real. Safe to call many times.
-  function loadLibrary() {
-    if (loadingPromise) return loadingPromise;
+  // `fresh`: something was just uploaded, so if a refresh is already running
+  // (and may have missed it), wait for it and then refresh again.
+  function loadLibrary({ fresh = false } = {}) {
+    if (loadingPromise) return fresh ? loadingPromise.then(() => loadLibrary()) : loadingPromise;
     loadingPromise = (async () => {
       state.status = 'loading';
       state.error = null;
@@ -140,19 +155,22 @@
           throw new App.github.GitHubError('noSettings', 'Add your GitHub details in Settings, or turn on demo mode.');
         } else {
           // Ask for both folders at the same time. A missing covers/ folder is fine.
-          const [musicFiles, covers] = await Promise.all([
+          const [musicFiles, covers, info] = await Promise.all([
             App.github.listFolder(settings, 'music'),
             App.github.listFolder(settings, 'covers').catch((err) => {
               if (err.kind !== 'noMusicFolder') console.warn('Could not read covers/', err);
               return [];
             }),
+            App.github.readJson(settings, INFO_FILE).catch((err) => { console.warn('Could not read song info', err); return { data: songInfo }; }),
           ]);
           files = musicFiles;
           coverFiles = covers;
+          songInfo = (info && info.data) || {};
         }
         const before = new Map(state.songs.map((x) => [x.id, coverKey(x)]));
         setSongs(files, coverFiles);
-        App.store.setCachedLibrary(files, coverFiles);
+        App.store.setCachedLibrary(files, coverFiles, songInfo);
+        if (!settings.demo) App.store.markSeen(state.songs.map((x) => x.id));
         // Songs whose picture changed (new, replaced or removed) get redrawn.
         changedCovers = state.songs.filter((x) => before.has(x.id) && before.get(x.id) !== coverKey(x)).map((x) => x.id);
         state.status = 'ready';
@@ -251,25 +269,26 @@
   }
 
   // ---- Songs ------------------------------------------------------------------
-  function rememberUrl(id, url) {
-    songUrls.set(id, url);
+  function rememberUrl(id, url, sha) {
+    songUrls.set(id, { url, sha });
     // Free memory used by old songs. (The current song is the newest, so it's never freed here.)
     while (songUrls.size > MAX_SONGS_IN_MEMORY) {
-      const [oldId, oldUrl] = songUrls.entries().next().value;
-      if (App.player && App.player.currentId === oldId) break;
-      URL.revokeObjectURL(oldUrl);
+      const oldest = [...songUrls.keys()].find((x) => x !== id && !(App.player && App.player.currentId === x));
+      if (!oldest) break;
+      const oldId = oldest;
+      URL.revokeObjectURL(songUrls.get(oldId).url);
       songUrls.delete(oldId);
     }
   }
 
   // Get a playable URL for a song (see the top of this file for the order).
   async function getSongUrl(song, { signal, onProgress } = {}) {
-    if (songUrls.has(song.id)) {
+    const known = songUrls.get(song.id);
+    if (known && known.sha === song.sha) {
       // Move to the "newest" end of the memory list.
-      const url = songUrls.get(song.id);
       songUrls.delete(song.id);
-      songUrls.set(song.id, url);
-      return url;
+      songUrls.set(song.id, known);
+      return known.url;
     }
     const key = cacheKey('song', song);
     let blob = (await cacheGet(OFFLINE_CACHE, key)) || (await cacheGet(RECENT_CACHE, key));
@@ -283,10 +302,39 @@
     // GitHub sends files labelled as "unknown binary data". Chrome works it
     // out anyway, but iPhone Safari needs the real type (audio/mpeg for MP3)
     // or it may refuse to play / keep stopping. So we re-label it here.
-    const url = URL.createObjectURL(new Blob([blob], { type: mimeFor(song.ext) }));
-    rememberUrl(song.id, url);
+    let playable = new Blob([blob], { type: mimeFor(song.ext) });
+    // "Even volume": loud MP3s are turned down inside the file itself.
+    const dB = App.store.data.prefs.level ? App.leveling.gainFor(song.lufs) : 0;
+    if (dB && song.ext === 'mp3') {
+      try { playable = await App.leveling.levelMp3(playable, dB); } catch (err) { console.warn('Could not level', song.name, err); }
+    }
+    if (signal && signal.aborted) throw new DOMException('Skipped', 'AbortError');
+    const url = URL.createObjectURL(playable);
+    rememberUrl(song.id, url, song.sha);
     findEmbeddedCover(song, blob); // runs in the background, doesn't delay playback
     return url;
+  }
+
+  // Drop songs from memory, so they're loaded fresh next time (from the saved
+  // copy on this device if there is one). No id = all except the current song.
+  function forgetSongUrl(id) {
+    for (const [key, { url }] of [...songUrls]) {
+      if (id ? key !== id : App.player && App.player.currentId === key) continue;
+      songUrls.delete(key);
+      // Wait a bit before really freeing it, in case it's still being read.
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }
+  }
+
+  // Save extra facts about songs into data/song-info.json (needs the upload key).
+  // `facts` = { sha: { album, added, lufs } }; only the given fields change.
+  async function saveSongInfo(facts) {
+    if (!Object.keys(facts).length) return;
+    songInfo = await App.github.updateJson(App.store.getSettings(), INFO_FILE, 'Update song info', (all) => {
+      const next = { ...all };
+      for (const [sha, fact] of Object.entries(facts)) next[sha] = { ...next[sha], ...fact };
+      return next;
+    });
   }
 
   // The "Download for offline" button.
@@ -427,7 +475,8 @@
       if (size <= 0 || start + size > end) break;
       const data = b.subarray(start, start + size);
 
-      if (id === 'TIT2' || id === 'TT2') out.title = decodeText(data.subarray(1), data[0]).trim();
+      if (id === 'TALB' || id === 'TAL') out.album = decodeText(data.subarray(1), data[0]).trim();
+      else if (id === 'TIT2' || id === 'TT2') out.title = decodeText(data.subarray(1), data[0]).trim();
       else if (id === 'TPE1' || id === 'TP1') out.artist = decodeText(data.subarray(1), data[0]).trim();
       else if (id === 'TPE2' || id === 'TP2') albumArtist = decodeText(data.subarray(1), data[0]).trim();
       else if ((id === 'APIC' || id === 'PIC') && !out.picture) {
@@ -507,7 +556,8 @@
         const kind = view.getUint32(data[0]) & 0xffffff; // 1 = text, 13 = JPEG, 14 = PNG
         const bytes = moov.subarray(data[0] + 8, data[1]);
         const text = () => new TextDecoder('utf-8').decode(bytes).trim();
-        if (key === '©nam') out.title = text();
+        if (key === '©alb') out.album = text();
+        else if (key === '©nam') out.title = text();
         else if (key === '©ART') out.artist = text();
         else if (key === 'aART') albumArtist = text();
         else if (key === 'covr' && !out.picture && bytes.length > 100) {
@@ -643,12 +693,13 @@
   }
 
   App.library = {
+    tidyAlbum,
     state,
     hasCacheApi,
     get songs() { return state.songs; },
     get: (id) => state.byId.get(id),
     loadFromCache, loadLibrary, resort, refreshCacheStatus,
-    getSongUrl, downloadForOffline, removeDownload, cacheSizes, clearCache,
+    getSongUrl, forgetSongUrl, saveSongInfo, isInMemory: (id) => songUrls.has(id), downloadForOffline, removeDownload, cacheSizes, clearCache,
     hasCover: (song) => Boolean(coverFileFor(song)) || state.embedded.has(song.id),
     coverFileFor, coverFileForName, readEmbeddedPicture, readTags, artworkFor, fallbackArtwork,
     getCoverUrl, peekCoverUrl, forgetCovers,

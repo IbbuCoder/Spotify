@@ -161,6 +161,7 @@
       saving = true;
       draw();
       let ok = 0;
+      const facts = {};
       for (const r of rows.filter((x) => x.keep && !x.saved)) {
         r.text = 'Saving…';
         draw();
@@ -168,6 +169,7 @@
           await App.upload.uploadCover(r.song.base, r.found.image, lib.coverFileFor(r.song));
           r.saved = true;
           r.text = '✓ Saved';
+          if (r.found.album) facts[r.song.sha] = { album: lib.tidyAlbum(r.found.album) };
           ok++;
         } catch (err) {
           console.error(err);
@@ -175,10 +177,11 @@
           if (['auth', 'forbidden', 'rateLimit', 'network'].includes(err.kind)) { toast(err.message, 'error', 8000); break; }
         }
       }
+      await lib.saveSongInfo(facts).catch((err) => console.warn('Album names not saved', err));
       saving = false;
       if (ok) {
         lib.forgetCovers();
-        await lib.loadLibrary();
+        await lib.loadLibrary({ fresh: true });
         rows.filter((r) => r.saved).forEach((r) => App.emit('cover', r.song.id));
         toast(`Saved ${ok} cover${ok === 1 ? '' : 's'}`, 'success');
       }

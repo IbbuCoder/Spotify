@@ -107,7 +107,7 @@
       const image = await resizeImage(file);
       await uploadCover(song.base, image, lib.coverFileFor(song));
       lib.forgetCovers();
-      await lib.loadLibrary();
+      await lib.loadLibrary({ fresh: true });
       App.emit('cover', song.id);
       toast('Picture updated', 'success');
     } catch (err) {
@@ -177,7 +177,7 @@
       try {
         await App.github.commitChanges(store.getSettings(), `Rename ${song.name} to ${name}`, changes);
         const oldId = song.id;
-        await lib.loadLibrary();
+        await lib.loadLibrary({ fresh: true });
         store.renameSongId(oldId, newPath);
         App.player.renameId(oldId, newPath);
         m.close();
@@ -208,7 +208,7 @@
       await App.github.commitChanges(store.getSettings(), `Delete ${song.name}`, changes);
       if (lib.isOffline(song.id)) await lib.removeDownload(song).catch(() => {});
       store.forgetSong(song.id);
-      await lib.loadLibrary();
+      await lib.loadLibrary({ fresh: true });
       toast(`Deleted "${song.title}"`, 'success');
     } catch (ex) {
       console.error(ex);
@@ -394,6 +394,7 @@
         // Only replace what you haven't typed over yourself.
         if (tags.title && !it.typed.title) { it.title = tags.title; it.fromTags = true; }
         if (tags.artist && !it.typed.artist) { it.artist = tags.artist; it.fromTags = true; }
+        if (tags.album) it.album = tags.album;
         if (tags.picture && !it.cover) {
           const img = await resizeImage(tags.picture).catch(() => null);
           if (img && !it.cover) { it.cover = img; it.coverUrl = URL.createObjectURL(img); it.fromTags = true; }
@@ -437,6 +438,8 @@
             it.oldCover = old;
             it.cover = found.image;
             it.coverUrl = URL.createObjectURL(found.image);
+            it.oldAlbum = it.album;
+            it.album = found.album;
             it.coverMsg = `✓ Cover found: ${found.album}`;
           } else it.coverMsg = "No cover found. Tap the picture to choose one.";
         } catch (err) {
@@ -453,18 +456,23 @@
       if (!queue.length) return;
       busy = true;
       let ok = 0;
+      const facts = {}; // album, date and loudness of the new songs
       for (const it of queue) {
         it.state = 'uploading';
         it.progress = 0;
         drawPicker();
         try {
-          await App.github.uploadFile(store.getSettings(), `music/${buildName(it)}`, it.file, {
+          const sha = await App.github.uploadFile(store.getSettings(), `music/${buildName(it)}`, it.file, {
             onProgress: (p) => {
               it.progress = p;
               const bar = $(`.up-item[data-i="${items.indexOf(it)}"] .up-bar div`, root);
               if (bar) bar.style.width = `${Math.round(p * 100)}%`;
             },
           });
+          if (typeof sha === 'string') {
+            const lufs = await App.leveling.measure(it.file).catch((err) => { console.warn('Could not measure', err); return null; });
+            facts[sha] = { added: new Date().toISOString(), ...(it.album ? { album: lib.tidyAlbum(it.album) } : {}), ...(lufs !== null ? { lufs } : {}) };
+          }
           // Then the picture, if the song has one. A failed picture doesn't
           // undo the song: you can add it later with "Change picture".
           if (it.cover) {
@@ -486,10 +494,11 @@
           if (['auth', 'forbidden', 'rateLimit', 'network'].includes(err.kind)) break;
         }
       }
+      await lib.saveSongInfo(facts).catch((err) => console.warn('Song info not saved', err));
       busy = false;
       if (ok) {
         toast(`Added ${ok} song${ok === 1 ? '' : 's'}!`, 'success');
-        await lib.loadLibrary();
+        await lib.loadLibrary({ fresh: true });
       }
       if (items.every((it) => it.state === 'done')) shut();
       else drawPicker();
@@ -505,7 +514,7 @@
         case 'find': findCovers(); break;
         case 'undo': {
           const it = items[Number(b.dataset.i)];
-          Object.assign(it, it.oldCover, { oldCover: null, coverMsg: '' });
+          Object.assign(it, it.oldCover, { oldCover: null, coverMsg: '', album: it.oldAlbum });
           drawPicker();
           break;
         }

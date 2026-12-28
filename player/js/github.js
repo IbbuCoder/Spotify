@@ -262,7 +262,10 @@
       xhr.onerror = () => reject(new GitHubError('network', "Couldn't reach GitHub. Check your internet connection."));
       xhr.send(body);
     });
-    if (res.ok) return true;
+    if (res.ok) {
+      const saved = await res.json().catch(() => null);
+      return (saved && saved.content && saved.content.sha) || true; // the new file's fingerprint
+    }
     const name = `"${path.split('/').pop()}"`;
     if (res.status === 422) {
       throw new GitHubError('exists', `${name} is already in your library. Rename it to upload it again.`);
@@ -327,5 +330,81 @@
     return commit.sha;
   }
 
-  App.github = { GitHubError, listFolder, downloadFile, testConnection, getDefaultBranch, uploadFile, deleteFile, commitChanges, MAX_FILE_BYTES };
+  // ---- Small data files (JSON) ------------------------------------------------
+  // Text <-> base64 (the format GitHub wants), safe for é, 日本 and emoji.
+  const toBase64 = (text) => {
+    let s = '';
+    for (const byte of new TextEncoder().encode(text)) s += String.fromCharCode(byte);
+    return btoa(s);
+  };
+  const fromBase64 = (b64) => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s/g, '')), (c) => c.charCodeAt(0)));
+  const contentsUrl = ({ owner, repo }, path) => `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodePath(path)}`;
+
+  // Read a JSON file. Returns { data, sha }, or null if it doesn't exist yet.
+  async function readJson(settings, path) {
+    if (!settings.token) {
+      // Public file server, so it doesn't use up the 60 requests per hour.
+      const url = `https://raw.githubusercontent.com/${encodeURIComponent(settings.owner)}/${encodeURIComponent(settings.repo)}/${settings.branch ? encodePath(settings.branch) : 'HEAD'}/${encodePath(path)}`;
+      const res = await safeFetch(url, { cache: 'no-store' });
+      if (res.status === 404) return null;
+      if (!res.ok) throw await errorFromResponse(res, path);
+      return { data: await res.json(), sha: '' };
+    }
+    const res = await safeFetch(contentsUrl(settings, path) + refQuery(settings.branch), { headers: headers(settings.token), cache: 'no-store' });
+    if (res.status === 404) return null;
+    if (!res.ok) throw await errorFromResponse(res, path);
+    const file = await res.json();
+    // GitHub leaves the text out for files over 1 MB; fetch it separately then.
+    if (!file.content) {
+      const raw = await safeFetch(contentsUrl(settings, path) + refQuery(settings.branch), { headers: headers(settings.token, 'application/vnd.github.raw'), cache: 'no-store' });
+      if (!raw.ok) throw await errorFromResponse(raw, path);
+      return { data: await raw.json(), sha: file.sha };
+    }
+    return { data: JSON.parse(fromBase64(file.content)), sha: file.sha };
+  }
+
+  // Save a JSON file. `sha` is the version you read; if somebody saved a newer
+  // one in between, GitHub refuses and we report 'conflict'.
+  async function writeJson(settings, path, data, sha, message) {
+    const res = await safeFetch(contentsUrl(settings, path), {
+      method: 'PUT',
+      headers: { ...headers(settings.token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message, content: toBase64(JSON.stringify(data)), ...(sha ? { sha } : {}), ...(settings.branch ? { branch: settings.branch } : {}) }),
+    });
+    if (res.ok) return;
+    if (res.status === 409 || res.status === 422) throw new GitHubError('conflict', 'Another device saved at the same time. Try again.');
+    if (res.status === 403 || res.status === 404) {
+      const err = await errorFromResponse(res, path);
+      if (err.kind === 'rateLimit') throw err;
+      throw new GitHubError('forbidden', 'Your token isn\'t allowed to save. Edit the token on GitHub and set Contents to "Read and write".');
+    }
+    throw await errorFromResponse(res, path);
+  }
+
+  // Read a JSON file, change it, save it. Tries again if someone else saved first.
+  async function updateJson(settings, path, message, change) {
+    for (let attempt = 0; ; attempt++) {
+      const file = await readJson(settings, path);
+      const data = change(file ? file.data : {});
+      try { await writeJson(settings, path, data, file && file.sha, message); return data; }
+      catch (err) { if (err.kind !== 'conflict' || attempt >= 3) throw err; }
+    }
+  }
+
+  // Make a new, separate branch that holds just one JSON file.
+  async function createDataBranch(settings, branch, path, data) {
+    const base = `${API}/repos/${encodeURIComponent(settings.owner)}/${encodeURIComponent(settings.repo)}/git`;
+    const post = async (what, body) => {
+      const res = await safeFetch(`${base}/${what}`, { method: 'POST', headers: { ...headers(settings.token), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (res.ok) return res.json();
+      if (res.status === 422 && what === 'refs') throw new GitHubError('conflict', 'Another device saved at the same time. Try again.');
+      if (res.status === 403 || res.status === 404) throw new GitHubError('forbidden', 'Your token isn\'t allowed to save. Edit the token on GitHub and set Contents to "Read and write".');
+      throw await errorFromResponse(res, 'The sync file');
+    };
+    const tree = await post('trees', { tree: [{ path, mode: '100644', type: 'blob', content: JSON.stringify(data) }] });
+    const commit = await post('commits', { message: 'Start syncing', tree: tree.sha, parents: [] });
+    await post('refs', { ref: `refs/heads/${branch}`, sha: commit.sha });
+  }
+
+  App.github = { readJson, writeJson, updateJson, createDataBranch, GitHubError, listFolder, downloadFile, testConnection, getDefaultBranch, uploadFile, deleteFile, commitChanges, MAX_FILE_BYTES };
 })();

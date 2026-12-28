@@ -6,6 +6,7 @@ Everything lives in this one repo:
 |---|---|
 | `music/` | **Your songs.** Every MP3/MP4 in here shows up in the player. |
 | `covers/` | Optional cover images (same name as the song, e.g. `Drake - Song.jpg`). |
+| `data/` | Album names, dates and loudness. Updated by the app. |
 | `player/` | The app itself: plain HTML, CSS and JavaScript. |
 
 > ⚠️ This repo is **public**, so anyone who finds it can download the songs
@@ -83,6 +84,18 @@ The player's **Add songs** button takes up to 50 MB. Keep songs small; a normal 
 
 ## Extras
 
+- **Lock screen after a long pause (iPhone):** iPhones put a paused Home Screen
+  app to sleep after about 30 seconds, and then play does nothing. While you're
+  paused with the phone locked, the player now plays silence for up to an hour so
+  it stays awake. Turn it off in Settings → **Stay ready while paused**.
+- **Even volume** (Settings): loud songs are turned down to match the others.
+- **Crossfade** (Settings): blends songs together. Not possible on iPhone.
+- **Sync** (Settings, off by default): same likes, playlists and play counts on all
+  your devices. Saved in `sync.json` on the `player-sync` branch, which is public.
+- **Library:** albums, Most played, Recently added, Never played and Your year in
+  music. A play counts after 30 seconds.
+- `data/song-info.json` holds each song's album, date added and loudness. The app
+  updates it for you.
 - **Edit or delete a song:** tap **•••** on a song → **Edit info** (change the
   artist or title) or **Delete song**. The file on GitHub is renamed or removed
   for you, together with its picture. Likes and playlists keep working.

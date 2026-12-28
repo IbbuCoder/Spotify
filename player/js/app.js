@@ -70,6 +70,7 @@
     App.ui.render();
     if (connected) {
       App.library.loadLibrary().then(() => App.library.refreshCacheStatus());
+      App.sync.sync(); // does nothing unless you turned it on in Settings
     }
   }
   start();

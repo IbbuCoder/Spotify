@@ -618,3 +618,29 @@ body.np-open .player-bar, body.np-open .tabbar { visibility: hidden; }
 .cover-pic img { width: 100%; height: 100%; object-fit: cover; }
 .cover-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .cover-ok { color: var(--green); font-weight: 700; }
+
+/* ---- Albums, smart playlists, year in music, switches ---- */
+a.card { color: inherit; text-decoration: none; display: block; }
+.lib-gap { margin: 0 0 28px; }
+.section-head .link-btn { margin-bottom: 14px; }
+.smart-art { width: 100%; height: 100%; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, #7a2a5c, #c4527c); }
+.smart-art .icon { width: 45%; height: 45%; }
+.smart-recent { background: linear-gradient(135deg, #14506c, #2a9bb5); }
+.smart-never { background: linear-gradient(135deg, #6c4a14, #cf9a3a); }
+.smart-year { background: linear-gradient(135deg, #146c3c, #1ed760); }
+.year-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 32px; }
+.year-stat { background: #ffffff0d; border-radius: 10px; padding: 18px; display: flex; flex-direction: column; gap: 6px; }
+.year-stat b { font-size: 28px; line-height: 1.1; color: var(--green); }
+.year-stat span { color: var(--muted); font-size: 13px; }
+.year-tabs { display: flex; gap: 8px; }
+.year-tabs .btn { text-decoration: none; }
+.year-artists { list-style: none; margin: 0 0 32px; padding: 0; display: flex; flex-direction: column; gap: 12px; max-width: 720px; }
+.year-artists li { display: grid; grid-template-columns: minmax(110px, 200px) 1fr auto; align-items: center; gap: 12px; }
+.year-artists i { height: 10px; border-radius: 5px; background: var(--green); width: var(--w); min-width: 6px; }
+.year-artists .muted { font-size: 13px; }
+.switch-row { display: grid; grid-template-columns: 64px 1fr; gap: 12px; align-items: start; padding: 10px 0; cursor: pointer; }
+.switch-row input { width: 22px; height: 22px; margin: 0; accent-color: var(--green); }
+.switch-row select { background: var(--elevated); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 5px 4px; font-size: 14px; }
+.switch-row small { display: block; margin-top: 4px; font-size: 13px; line-height: 1.45; }
+.sync-bad { color: var(--red); }
+@media (max-width: 480px) { .section-head { flex-wrap: wrap; } .section-head .btn + .sort { margin: 0 0 10px; } }

@@ -97,9 +97,12 @@
       playlists: [],    // [{ id, name, songs: [songId, …], created }]
       recent: [],       // song ids, most recently played first
       queue: null,      // saved queue so it survives a reload (see player.js)
-      prefs: { volume: 0.8, muted: false, shuffle: false, repeat: 'off', sort: 'title' },
+      prefs: { volume: 0.8, muted: false, shuffle: false, repeat: 'off', sort: 'title', level: true, crossfade: 0, keepReady: true },
       durations: {},    // songId -> length in seconds (learned when a song loads)
       plays: {},        // songId -> how many times you've played it (for "On repeat")
+      others: {},       // your other devices' { plays, stats } (filled in by sync.js)
+      stats: {},        // "2026" -> { secs: {songId: seconds}, plays: {songId: times}, days: {date: seconds} }
+      seen: {},         // songId -> when this device first saw it (for Recently added)
     };
   }
 
@@ -132,9 +135,63 @@
   // ---- Play counts (for "On repeat" and artist pages) ----
   function addPlay(id) {
     data.plays[id] = (data.plays[id] || 0) + 1;
+    const y = yearStats();
+    y.plays[id] = (y.plays[id] || 0) + 1;
     save();
+    App.emit('played', id);
   }
-  const playCount = (id) => data.plays[id] || 0;
+  // Times played, on this device plus your other synced devices.
+  const playCount = (id) => Object.values(data.others).reduce((n, d) => n + ((d.plays && d.plays[id]) || 0), data.plays[id] || 0);
+
+  // ---- Listening stats (for "Your year in music") ----
+  const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  function yearStats(year = today().slice(0, 4)) {
+    const y = data.stats[year] || (data.stats[year] = {});
+    for (const k of ['secs', 'plays', 'days']) if (!y[k]) y[k] = {};
+    return y;
+  }
+  // Called many times a minute while music plays, so it doesn't save by
+  // itself; player.js saves every few seconds anyway.
+  function addListening(id, seconds) {
+    const y = yearStats();
+    const day = today();
+    y.secs[id] = Math.round(((y.secs[id] || 0) + seconds) * 10) / 10;
+    y.days[day] = Math.round(((y.days[day] || 0) + seconds) * 10) / 10;
+  }
+  // One year's stats from all your devices added together.
+  function statsFor(year) {
+    const total = { secs: {}, plays: {}, days: {} };
+    for (const source of [data, ...Object.values(data.others)]) {
+      const y = source.stats && source.stats[year];
+      if (!y) continue;
+      for (const k of ['secs', 'plays', 'days']) for (const [key, n] of Object.entries(y[k] || {})) total[k][key] = (total[k][key] || 0) + n;
+    }
+    return total;
+  }
+  const statYears = () => [...new Set([data, ...Object.values(data.others)].flatMap((s) => Object.keys(s.stats || {})))].sort().reverse();
+
+  // Remember when each song first showed up on this device.
+  function markSeen(ids) {
+    const now = Date.now();
+    let changed = false;
+    for (const id of ids) if (!data.seen[id]) { data.seen[id] = now; changed = true; }
+    if (changed) save();
+  }
+
+  // ---- Sync (see sync.js) ----
+  const copy = (x) => JSON.parse(JSON.stringify(x));
+  const syncSnapshot = () => copy({ liked: data.liked, playlists: data.playlists, plays: data.plays, stats: data.stats });
+  let applyingSync = false;
+  function applySync({ liked, playlists, others }) {
+    const before = JSON.stringify([data.liked, data.playlists]);
+    data.others = others;
+    data.liked = liked;
+    data.playlists = playlists;
+    save();
+    if (JSON.stringify([liked, playlists]) === before) return;
+    applyingSync = true; // so these changes don't start another sync
+    try { ['liked', 'playlists'].forEach((e) => App.emit(e)); } finally { applyingSync = false; }
+  }
 
   // ---- A song was renamed or deleted on GitHub ----
   // Songs are remembered by their path ("music/Artist - Title.mp3"), so a
@@ -144,7 +201,7 @@
     data.liked = swap(data.liked);
     data.recent = swap(data.recent);
     for (const p of data.playlists) p.songs = swap(p.songs);
-    for (const map of [data.durations, data.plays]) {
+    for (const map of [data.durations, data.plays, data.seen, ...Object.values(data.stats).flatMap((y) => [y.secs || {}, y.plays || {}])]) {
       if (oldId in map) { map[newId] = map[oldId]; delete map[oldId]; }
     }
     save();
@@ -199,12 +256,16 @@
     save();
     App.emit('playlists');
   }
-  // Move the song at position `from` to position `to` (used by drag-to-reorder).
-  function movePlaylistSong(id, from, to) {
+  // Move a song to where another song is now (used by drag-to-reorder). Uses
+  // song ids, not positions: the playlist can hold songs that aren't on screen.
+  function movePlaylistSong(id, songId, targetId) {
     const pl = getPlaylist(id);
-    if (!pl || from === to) return;
-    const [moved] = pl.songs.splice(from, 1);
-    pl.songs.splice(to, 0, moved);
+    if (!pl) return;
+    const from = pl.songs.indexOf(songId);
+    const to = pl.songs.indexOf(targetId);
+    if (from === -1 || to === -1 || from === to) return;
+    pl.songs.splice(from, 1);
+    pl.songs.splice(to, 0, songId);
     save();
     App.emit('playlists');
   }
@@ -228,8 +289,8 @@
     const saved = readJson(LIBRARY_KEY, null);
     return saved && saved.key === libraryCacheKey() ? saved : null;
   }
-  function setCachedLibrary(songs, covers) {
-    writeJson(LIBRARY_KEY, { key: libraryCacheKey(), savedAt: Date.now(), songs, covers });
+  function setCachedLibrary(songs, covers, info) {
+    writeJson(LIBRARY_KEY, { key: libraryCacheKey(), savedAt: Date.now(), songs, covers, info });
   }
 
   // ---- Export / Import ------------------------------------------------------
@@ -246,6 +307,8 @@
       prefs: data.prefs,
       durations: data.durations,
       plays: data.plays,
+      stats: data.stats,
+      seen: data.seen,
     };
   }
 
@@ -271,12 +334,15 @@
       prefs: { ...base.prefs, ...(obj.prefs || {}) },
       durations: obj.durations && typeof obj.durations === 'object' ? obj.durations : {},
       plays: obj.plays && typeof obj.plays === 'object' ? obj.plays : {},
+      stats: obj.stats && typeof obj.stats === 'object' ? obj.stats : {},
+      seen: obj.seen && typeof obj.seen === 'object' ? obj.seen : {},
     };
   }
 
   // Import step 2: REPLACE the current data with the checked data.
   function importData(obj) {
-    data = parseImport(obj);
+    const others = data.others;
+    data = { ...parseImport(obj), others };
     save();
     ['liked', 'playlists', 'recent'].forEach((e) => App.emit(e));
   }
@@ -284,7 +350,8 @@
   App.store = {
     get data() { return data; },
     getSettings, saveSettings, hasGithubSettings,
-    isLiked, toggleLike, addRecent, addPlay, playCount, renameSongId, forgetSong,
+    isLiked, toggleLike, addRecent, addPlay, playCount, addListening, statsFor, statYears, markSeen,
+    syncSnapshot, applySync, isApplyingSync: () => applyingSync, renameSongId, forgetSong,
     getPlaylist, createPlaylist, renamePlaylist, deletePlaylist,
     addToPlaylist, removeFromPlaylist, movePlaylistSong,
     saveQueue, setPref, setDuration,

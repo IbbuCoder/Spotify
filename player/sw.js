@@ -10,7 +10,7 @@
    It never touches requests to api.github.com (your music + token), those
    go straight to GitHub.
    ========================================================================= */
-const APP_CACHE = 'ibr-app-v10';
+const APP_CACHE = 'ibr-app-v11';
 const APP_FILES = [
   './',
   './index.html',
@@ -19,8 +19,10 @@ const APP_FILES = [
   './js/store.js',
   './js/github.js',
   './js/demo.js',
+  './js/leveling.js',
   './js/library.js',
   './js/player.js',
+  './js/sync.js',
   './js/ui.js',
   './js/upload.js',
   './js/covers.js',

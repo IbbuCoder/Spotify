@@ -151,8 +151,11 @@
   // ---- Artists ----
   // "#/artist/Name" opens that artist's page. Artist names are links everywhere.
   const artistHref = (name) => `#/artist/${encodeURIComponent(name)}`;
-  const artistLink = (name) => `<a class="artist-link" href="${esc(artistHref(name))}" data-action="open-artist">${esc(name)}</a>`;
-  const sameArtist = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+  // "Pritam, KK" is two artists; each gets their own link and page.
+  // ("Tyler, The Creator" is one, so a comma before "The" doesn't split.)
+  const artistNames = (artist) => artist.split(/,\s+(?!the\b)/i).map((x) => x.trim()).filter(Boolean);
+  const artistLink = (artist) => artistNames(artist).map((name) => `<a class="artist-link" href="${esc(artistHref(name))}" data-action="open-artist">${esc(name)}</a>`).join(', ');
+  const sameArtist = (artist, name) => [artist, ...artistNames(artist)].some((x) => x.trim().toLowerCase() === name.trim().toLowerCase());
   // Most played first, then A-Z (like Spotify's "Popular").
   const byPopular = (a, b) => store.playCount(b.id) - store.playCount(a.id) || a.title.localeCompare(b.title);
 
@@ -263,7 +266,7 @@
   // Does a song match the search text? Every word you type must appear
   // somewhere in the title, artist or filename (in any order, any case).
   function matches(song, query) {
-    const hay = `${song.title} ${song.artist} ${song.name}`.toLowerCase();
+    const hay = `${song.title} ${song.artist} ${song.album} ${song.name}`.toLowerCase();
     return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
   }
 
@@ -316,7 +319,127 @@
         </a>
         ${pls.map((p) => playlistTileHtml(p)).join('')}
       </div>
-      ${pls.length ? '' : '<p class="muted">No playlists yet. Create one, then add songs with the ••• button on any song.</p>'}`;
+      ${pls.length ? '' : '<p class="muted lib-gap">No playlists yet. Create one, then add songs with the ••• button on any song.</p>'}
+      ${lib.songs.length ? `
+      <h2 class="section-title">Made for you</h2>
+      <div class="tile-grid">
+        ${Object.entries(SMART).map(([id, x]) => tileHtml(`#/smart/${id}`, `smart-${id}`, x.icon, x.title, x.about)).join('')}
+        ${tileHtml('#/year', 'smart-year', 'note', 'Your year in music', 'Top songs, artists and minutes')}
+      </div>` : ''}
+      ${albumList().length ? `
+      <div class="section-head"><h2 class="section-title">Albums</h2><a class="link-btn" href="#/albums">Show all</a></div>
+      ${albumGridHtml(albumList().slice(0, 6))}` : ''}`;
+  }
+
+  // ---- Smart playlists: lists that make themselves ----
+  function tileHtml(href, art, iconName, title, sub) {
+    return `<a class="tile" href="${href}">
+      <div class="tile-art"><div class="smart-art ${art}">${icon(iconName)}</div></div>
+      <div><div class="tile-title">${esc(title)}</div><div class="tile-sub">${esc(sub)}</div></div>
+    </a>`;
+  }
+  const addedAt = (x) => x.added || store.data.seen[x.id] || 0;
+  const SMART = {
+    most: { title: 'Most played', icon: 'repeat', about: 'Your top 50', empty: 'Play some songs and your favorites show up here. A song counts after 30 seconds.',
+      songs: () => lib.songs.filter((x) => store.playCount(x.id) > 0).sort(byPopular).slice(0, 50) },
+    recent: { title: 'Recently added', icon: 'add', about: 'Newest songs first', empty: 'Add some songs first.',
+      songs: () => lib.songs.slice().sort((a, b) => addedAt(b) - addedAt(a)).slice(0, 50) },
+    never: { title: 'Never played', icon: 'play', about: "Songs you haven't tried yet", empty: "You've played every song. Nice!",
+      songs: () => lib.songs.filter((x) => !store.playCount(x.id)) },
+  };
+  function renderSmart(id) {
+    const x = SMART[id];
+    if (!x) return renderLibrary();
+    const songs = x.songs();
+    return `
+      ${pageHeaderHtml({ kind: 'Made for you', title: x.title, sub: countSongs(songs.length), art: `<div class="smart-art smart-${id}">${icon(x.icon)}</div>` })}
+      ${listButtonsHtml(x.title, songs)}
+      ${songListHtml(songs, x.title, { emptyText: x.empty })}`;
+  }
+
+  // ---- Albums ----
+  const albumHref = (name) => `#/album/${encodeURIComponent(name)}`;
+  const albumSongs = (name) => lib.songs.filter((x) => x.album && x.album.toLowerCase() === name.trim().toLowerCase());
+  function albumList() {
+    const map = new Map();
+    for (const x of lib.songs) {
+      if (!x.album) continue;
+      const key = x.album.toLowerCase();
+      if (!map.has(key)) map.set(key, { name: x.album, songs: [] });
+      map.get(key).songs.push(x);
+    }
+    // Biggest albums first, then A-Z.
+    return [...map.values()].sort((a, b) => b.songs.length - a.songs.length || a.name.localeCompare(b.name));
+  }
+  // The artist shown for an album: the one on every song, or "Various artists".
+  function albumArtist(songs) {
+    const shared = artistNames(songs[0].artist).filter((n) => songs.every((x) => sameArtist(x.artist, n)));
+    return shared.length ? shared.join(', ') : 'Various artists';
+  }
+  function albumGridHtml(albums) {
+    return `<div class="card-grid">${albums.map((a) => `
+      <a class="card" href="${esc(albumHref(a.name))}">
+        <div class="card-art">${coverHtml(a.songs.find((x) => lib.hasCover(x)) || a.songs[0], 'lg')}</div>
+        <div class="card-title">${esc(a.name)}</div>
+        <div class="card-sub">${esc(albumArtist(a.songs))} · ${countSongs(a.songs.length)}</div>
+      </a>`).join('')}</div>`;
+  }
+  function renderAlbums() {
+    const albums = albumList();
+    const left = lib.songs.filter((x) => !x.album).length;
+    return `
+      <h1 class="page-title">Albums</h1>
+      ${albums.length ? albumGridHtml(albums) : '<p class="muted">No albums yet.</p>'}
+      ${left ? `<p class="muted lib-gap">${countSongs(left)} ${left === 1 ? "doesn't" : "don't"} have an album yet. <b>Find covers</b> on Home adds the album name too.</p>` : ''}`;
+  }
+  function renderAlbum(name) {
+    const songs = albumSongs(name);
+    if (!songs.length) {
+      if (lib.state.status === 'loading') return '<div class="message"><div class="spinner"></div></div>';
+      return `<div class="message"><h2>Album not found</h2><p>Its songs may have been deleted.</p><a class="btn btn-primary" href="#/albums">All albums</a></div>`;
+    }
+    const artist = albumArtist(songs);
+    return `
+      ${pageHeaderHtml({ kind: 'Album', title: songs[0].album, sub: `${artist === 'Various artists' ? artist : artistLink(artist)} · ${countSongs(songs.length)}`, art: coverHtml(songs.find((x) => lib.hasCover(x)) || songs[0], 'fill') })}
+      ${listButtonsHtml(songs[0].album, songs)}
+      ${songListHtml(songs, songs[0].album)}`;
+  }
+
+  // ---- Your year in music ----
+  function renderYear(param) {
+    const years = store.statYears();
+    const year = years.includes(param) ? param : years[0] || String(new Date().getFullYear());
+    const y = store.statsFor(year);
+    const minutes = Object.values(y.secs).reduce((a, b) => a + b, 0) / 60;
+    const mins = (secs) => { const m = Math.round(secs / 60); return m < 1 ? 'under a minute' : `${m.toLocaleString()} minute${m === 1 ? '' : 's'}`; };
+    const top = Object.entries(y.secs).sort((a, b) => b[1] - a[1]);
+    const artists = {};
+    for (const [id, secs] of top) {
+      const who = U.parseSongName(id.split('/').pop()).artist;
+      for (const n of artistNames(who)) artists[n] = (artists[n] || 0) + secs;
+    }
+    const topArtists = Object.entries(artists).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const bestDay = Object.entries(y.days).sort((a, b) => b[1] - a[1])[0];
+    const first = Object.keys(y.days).sort()[0];
+    const day = (d) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { month: 'long', day: 'numeric' });
+    const songs = songsFor(top.map(([id]) => id)).slice(0, 10);
+    const stat = (big, small) => `<div class="year-stat"><b>${esc(big)}</b><span>${esc(small)}</span></div>`;
+    return `
+      <div class="page-head-row"><h1 class="page-title">Your ${esc(year)} in music</h1>
+        ${years.length > 1 ? `<div class="year-tabs">${years.map((x) => `<a class="btn btn-sm ${x === year ? 'btn-primary' : 'btn-ghost'}" href="#/year/${x}">${x}</a>`).join('')}</div>` : ''}</div>
+      ${!top.length ? '<p class="muted">Nothing here yet. Play some music and check back!</p>' : `
+      <div class="year-stats">
+        ${stat(minutes < 1 ? '<1' : Math.round(minutes).toLocaleString(), 'minutes listened')}
+        ${stat(top.length, `different song${top.length === 1 ? '' : 's'}`)}
+        ${stat(Object.keys(y.days).length, `day${Object.keys(y.days).length === 1 ? '' : 's'} with music`)}
+        ${bestDay ? stat(day(bestDay[0]), `biggest day (${mins(bestDay[1])})`) : ''}
+      </div>
+      <h2 class="section-title">Top artists</h2>
+      <ol class="year-artists">${topArtists.map(([n, secs]) => `<li><a class="artist-link" href="${esc(artistHref(n))}">${esc(n)}</a><i style="--w:${Math.round((secs / topArtists[0][1]) * 100)}%"></i><span class="muted">${mins(secs)}</span></li>`).join('')}</ol>
+      <h2 class="section-title">Top songs</h2>
+      ${listButtonsHtml(`Top songs ${year}`, songs)}
+      ${songListHtml(songs, `Top songs ${year}`)}
+      <p class="muted lib-gap">Counted since ${day(first)}.</p>`}`;
   }
 
   function playlistArt(p) {
@@ -383,7 +506,7 @@
       if (lib.state.status === 'loading') return libraryMessageHtml() || '<div class="message"><div class="spinner"></div></div>';
       return `<div class="message"><h2>No songs by ${esc(name)}</h2><p>They may have been renamed or deleted.</p><a class="btn btn-primary" href="#/home">Back home</a></div>`;
     }
-    const realName = songs[0].artist;
+    const realName = songs.flatMap((x) => [x.artist, ...artistNames(x.artist)]).find((x) => x.toLowerCase() === name.trim().toLowerCase()) || name;
     const plays = songs.reduce((n, x) => n + store.playCount(x.id), 0);
     // Header picture: the first of their songs that has one.
     const pic = songs.find((x) => lib.hasCover(x)) || songs[0];
@@ -461,6 +584,27 @@
       </section>
 
       <section class="settings-card">
+        <h2>Playback</h2>
+        <label class="switch-row"><input type="checkbox" data-pref="level" ${store.data.prefs.level ? 'checked' : ''}>
+          <span><b>Even volume</b><small class="muted">Turns loud songs down so they match. Starts with the next song.${player.isIOS ? ' On iPhone this works for MP3s, not MP4s.' : ''}</small></span></label>
+        <label class="switch-row"><select data-pref="crossfade" aria-label="Crossfade" ${player.canFade ? '' : 'disabled'}>
+            ${[[0, 'Off'], [3, '3 s'], [6, '6 s'], [10, '10 s']].map(([v, t]) => `<option value="${v}" ${player.canFade && Number(store.data.prefs.crossfade) === v ? 'selected' : ''}>${t}</option>`).join('')}
+          </select>
+          <span><b>Crossfade</b><small class="muted">${player.canFade ? 'Blends the end of a song into the next one.' : "iPhones don't let websites do this."}</small></span></label>
+        ${player.isIOS ? `<label class="switch-row"><input type="checkbox" data-pref="keepReady" ${store.data.prefs.keepReady ? 'checked' : ''}>
+          <span><b>Stay ready while paused</b><small class="muted">Lets you press play on the lock screen after a long pause. Uses a little battery, for up to an hour after you pause.</small></span></label>` : ''}
+      </section>
+
+      <section class="settings-card">
+        <h2>Sync between devices</h2>
+        <p class="muted">Keeps your liked songs, playlists and play counts the same on every device where you turn this on.</p>
+        ${lib.state.status && s.demo ? '<p class="muted">Turn off demo mode first.</p>' : s.token ? `
+        <label class="switch-row"><input type="checkbox" id="sync-toggle" ${App.sync.isOn() ? 'checked' : ''}>
+          <span><b>Sync this device</b><small class="muted">Your repo is public, so anyone who looks could see these lists and counts. Your token is never saved there.</small></span></label>
+        <div id="sync-status" class="settings-status" aria-live="polite">${syncStatusHtml()}</div>` : '<p class="muted">First set up your upload key: press <b>Add songs</b> (top right) and follow the steps. You need to do this once on each device.</p>'}
+      </section>
+
+      <section class="settings-card">
         <h2>Demo mode</h2>
         <p class="muted">Plays a few generated test tones (and one short test video) without a token, so you can check the player works.</p>
         ${s.demo
@@ -470,7 +614,7 @@
 
       <section class="settings-card">
         <h2>Backup &amp; move to another device</h2>
-        <p class="muted">Export saves your liked songs, playlists, recently played and queue to a .json file. Import it on another device to get the same setup. (Your token is <b>not</b> included.) Importing <b>replaces</b> what's on this device.</p>
+        <p class="muted">Export saves your liked songs, playlists, listening stats and queue to a .json file. Import it on another device to get the same setup. (Your token is <b>not</b> included.) Importing <b>replaces</b> what's on this device.</p>
         <div class="form-actions">
           <button class="btn btn-ghost" data-action="export">Export</button>
           <button class="btn btn-ghost" data-action="import">Import</button>
@@ -497,6 +641,16 @@
       </section>`;
   }
 
+  function syncStatusHtml() {
+    if (!App.sync.isOn()) return '';
+    const st = App.sync.state;
+    if (st.status === 'syncing') return '<span class="spinner small"></span> Syncing…';
+    if (st.status === 'error') return `<span class="sync-bad">${esc(st.error)}</span> <button class="link-btn" data-action="sync-now">Try again</button>`;
+    const last = App.sync.last;
+    return `${last ? `Last synced ${esc(new Date(last).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}` : 'Not synced yet'} · <button class="link-btn" data-action="sync-now">Sync now</button>`;
+  }
+  App.on('sync', () => { const box = $('#sync-status'); if (box) box.innerHTML = syncStatusHtml(); });
+
   async function fillStorageInfo() {
     const box = $('#storage-info');
     if (!box) return;
@@ -518,11 +672,12 @@
   //  Router: which page to show, based on the part of the URL after "#"
   //  e.g.  #/home   #/search?q=abc   #/playlist/pl_123
   // ======================================================================
+  const safeDecode = (text) => { try { return decodeURIComponent(text); } catch { return text; } }; // a stray % won't crash the app
   function parseRoute() {
     const hash = location.hash.replace(/^#\/?/, '');
     const [pathPart, query = ''] = hash.split('?');
     const [name, ...rest] = pathPart.split('/');
-    return { name: name || 'home', param: name === 'search' ? query : decodeURIComponent(rest.join('/')) };
+    return { name: name || 'home', param: name === 'search' ? query : safeDecode(rest.join('/')) };
   }
 
   function render() {
@@ -533,7 +688,7 @@
     const pages = {
       home: renderHome, search: renderSearch, library: renderLibrary, liked: renderLiked,
       downloads: renderDownloads, playlist: renderPlaylist, settings: renderSettings,
-      artist: renderArtist,
+      artist: renderArtist, smart: renderSmart, albums: renderAlbums, album: renderAlbum, year: renderYear,
     };
     const page = pages[route.name] || renderHome;
     const main = $('#main');
@@ -570,7 +725,7 @@
 
   function updateNav() {
     // Liked / playlist / downloads pages belong to the "Library" tab.
-    const active = ['liked', 'playlist', 'downloads'].includes(currentRoute.name) ? 'library' : currentRoute.name;
+    const active = ['liked', 'playlist', 'downloads', 'smart', 'albums', 'album', 'year'].includes(currentRoute.name) ? 'library' : currentRoute.name;
     for (const a of $$('[data-nav]')) a.classList.toggle('active', a.dataset.nav === active);
     for (const a of $$('#sidebar-lib [data-href]')) {
       a.classList.toggle('active', a.getAttribute('href') === location.hash);
@@ -863,6 +1018,7 @@
         ${playlistId ? `<button role="menuitem" data-menu="remove-from-playlist">${icon('trash')} Remove from this playlist</button>` : ''}
         <button role="menuitem" data-menu="picture">${icon('image')} Change picture</button>
         <button role="menuitem" data-menu="artist">${icon('person')} Go to artist</button>
+        ${song.album ? `<button role="menuitem" data-menu="album">${icon('note')} Go to album</button>` : ''}
         <button role="menuitem" data-menu="edit">${icon('edit')} Edit info</button>
         <button role="menuitem" data-menu="delete" class="danger">${icon('trash')} Delete song</button>
         <div class="menu-sep">Add to playlist</div>
@@ -895,7 +1051,8 @@
           store.removeFromPlaylist(playlistId, songId);
           toast(`Removed from ${store.getPlaylist(playlistId).name}`);
           break;
-        case 'artist': closeNowPlaying(); location.hash = artistHref(song.artist); break;
+        case 'artist': closeNowPlaying(); location.hash = artistHref(artistNames(song.artist)[0] || song.artist); break;
+        case 'album': closeNowPlaying(); location.hash = albumHref(song.album); break;
         case 'edit': App.upload.editInfo(song); break;
         case 'delete': App.upload.deleteSong(song); break;
         case 'picture': App.upload.changeCover(song); break;
@@ -1039,7 +1196,7 @@
       handle.removeEventListener('pointercancel', onUp);
       rows.forEach((r) => { r.style.transform = ''; });
       row.classList.remove('dragging');
-      if (to !== from) store.movePlaylistSong(playlistId, from, to); // re-draws the page
+      if (to !== from) store.movePlaylistSong(playlistId, row.dataset.id, rows[to].dataset.id); // re-draws the page
     };
     handle.addEventListener('pointermove', onMove);
     handle.addEventListener('pointerup', onUp);
@@ -1239,6 +1396,7 @@
           toast('Token removed from this device');
         }
         break;
+      case 'sync-now': App.sync.sync(); break;
       case 'export': exportFile(); break;
       case 'import': $('#import-file').click(); break;
       case 'clear-recent':
@@ -1266,6 +1424,11 @@
       store.setPref('sort', e.target.value);
       lib.resort();
     }
+    if (e.target.dataset.pref) {
+      const t = e.target;
+      player.setPref(t.dataset.pref, t.type === 'checkbox' ? t.checked : Number(t.value));
+    }
+    if (e.target.id === 'sync-toggle') App.sync.setOn(e.target.checked);
     if (e.target.id === 'import-file' && e.target.files[0]) {
       importFile(e.target.files[0]);
       e.target.value = '';
@@ -1384,6 +1547,8 @@
           $(id === '#pb-seek' ? '#pb-time' : '#np-time').textContent = formatTime((pct / 100) * d);
         }
       });
+      // If you let go where you started, there's no "change", so stop here too.
+      for (const ev of ['pointerup', 'pointercancel', 'touchend', 'blur']) input.addEventListener(ev, () => setTimeout(() => { dragging = false; }, 0));
       input.addEventListener('change', () => {
         dragging = false;
         const d = player.duration();
@@ -1428,6 +1593,7 @@
     if (['playlist', 'library'].includes(currentRoute.name)) render();
     renderSidebarLibrary();
   });
+  App.on('played', () => { if (['smart', 'artist', 'year'].includes(currentRoute.name) && !$('#menu-root').innerHTML) render(); });
   App.on('recent', () => {
     const box = $('#recent-section');
     if (box) { box.innerHTML = recentSectionHtml(); hydrateCovers(box); }

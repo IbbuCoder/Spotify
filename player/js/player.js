@@ -37,7 +37,8 @@
   const audio = $('#audio');
   const video = $('#np-video');
 
-  const prefs = App.store.data.prefs;
+  // Always read the live settings (importing a backup replaces them).
+  const prefs = () => App.store.data.prefs;
   const st = {
     context: { ids: [], name: '' },
     order: [],
@@ -50,22 +51,38 @@
     hasVideo: false,      // true = the MP4 has a picture, false = no picture, null = don't know yet
     srcReady: false,      // has the current song's file been put into the element?
     resumeAt: 0,          // where to start when resuming a restored queue
-    shuffle: Boolean(prefs.shuffle),
-    repeat: prefs.repeat || 'off',
+    pendingSeek: null,    // jump here as soon as the file is open
+    shuffle: Boolean(prefs().shuffle),
+    repeat: prefs().repeat || 'off',
   };
 
   let loadToken = 0;          // increases on every new song; stale loads check it and give up
   let abortCtrl = null;       // lets us cancel a download when you skip to another song
   let addedToRecent = false;
+  let counted = false;        // has this listen been counted as a "play" yet?
+  let listened = 0;           // seconds of this song you've really heard
+  let wantPlay = false;       // do you want music right now? (false after pressing pause)
+  let pausedAt = 0;           // when the music was last paused
+  let loadMovedAt = 0;        // last time a download made progress
+
+  // iPhone / iPad? (New iPads say they're a Mac, but Macs have no touch screen.)
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
   const el = () => audio; // every song's sound plays in <audio>
   const currentSong = () => App.library.get(st.currentId) || null;
 
   // Volume only matters for <audio>; the video is always muted.
   // (Note: iPhones ignore volume set by websites; use the phone's buttons.)
+  let fadeLevel = 1; // 0..1, used while one song blends into the next
+  // "Even volume" for files that can't be levelled inside the file (MP4s).
+  function levelFactor() {
+    const song = currentSong();
+    if (!song || !prefs().level || song.ext === 'mp3') return 1;
+    return Math.pow(10, App.leveling.gainFor(song.lufs) / 20);
+  }
   function applyVolume() {
-    audio.volume = clamp(prefs.volume, 0, 1);
-    audio.muted = Boolean(prefs.muted);
+    audio.volume = clamp(prefs().volume * levelFactor() * fadeLevel, 0, 1);
+    audio.muted = Boolean(prefs().muted);
     video.muted = true;
   }
   applyVolume();
@@ -85,7 +102,7 @@
       userQueue: st.userQueue,
       currentId: st.currentId,
       fromUserQueue: st.fromUserQueue,
-      time: st.srcReady ? el().currentTime : st.resumeAt,
+      time: currentTime(),
     });
   }
 
@@ -102,13 +119,17 @@
     st.resumeAt = q.time || 0;
     st.srcReady = false;
     st.status = 'paused';
+    st.shuffle = Boolean(prefs().shuffle);
+    st.repeat = prefs().repeat || 'off';
+    applyVolume();
     App.emit('track');
     App.emit('queue');
     updateMediaSession();
   }
 
   // ---- Loading + playing one song ---------------------------------------------
-  async function load(id, { autoplay = true, startAt = 0 } = {}) {
+  // retry = true when this is our own second try after the song got stuck.
+  async function load(id, { autoplay = true, startAt = 0, retry = false } = {}) {
     const song = App.library.get(id);
     if (!song) {
       toast('That song is no longer in your library.', 'error');
@@ -121,6 +142,12 @@
     // Stop the old song. We only pause <audio> (instead of emptying it) so an
     // iPhone keeps its "audio is playing" session alive between songs while
     // locked. The video picture is cleared completely.
+    wantPlay = autoplay;
+    loadMovedAt = Date.now();
+    clearTimeout(watchTimer);
+    if (!handingOver) stopTail();
+    if (autoplay) stopKeeper();
+    st.srcReady = false; // from here on, ignore events from the old song
     audio.pause();
     video.pause();
     video.removeAttribute('src');
@@ -131,7 +158,9 @@
     st.srcReady = false;
     st.resumeAt = startAt;
     st.loadProgress = 0;
-    addedToRecent = false;
+    st.pendingSeek = null;
+    if (!retry) { addedToRecent = false; counted = false; listened = 0; }
+    applyVolume();
     setStatus('loading');
     App.emit('track');
     App.emit('queue');
@@ -145,6 +174,7 @@
         onProgress: (p) => {
           if (token !== loadToken) return;
           st.loadProgress = p;
+          loadMovedAt = Date.now();
           App.emit('loadProgress');
         },
       });
@@ -160,26 +190,32 @@
     const m = audio;
     m.src = url;
     st.srcReady = true;
-    if (startAt > 0) {
-      m.addEventListener('loadedmetadata', () => { if (isFinite(startAt)) m.currentTime = startAt; }, { once: true });
-    }
+    st.pendingSeek = startAt > 0 && isFinite(startAt) ? startAt : null;
     // Music videos: give the same file to the (muted) video element for the picture.
     if (song.isVideoFile) {
       video.src = url;
       video.muted = true;
     }
     App.emit('downloads'); // the song is now cached, update icons
-    if (autoplay) {
+    if (autoplay && wantPlay) {
       try {
-        await m.play();
+        const started = m.play();
+        watch(retry);
+        await started;
       } catch (err) {
         if (token !== loadToken) return;
         // Browsers block sound until you've clicked something on the page.
         if (err.name === 'NotAllowedError') {
+          clearTimeout(watchTimer);
           setStatus('paused');
           toast('Tap ▶ to start playing');
         }
-        else if (err.name !== 'AbortError') console.warn(err);
+        else {
+          if (err.name !== 'AbortError') console.warn(err);
+          // You pressed pause meanwhile, or it refused: don't leave the spinner on.
+          clearTimeout(watchTimer);
+          setStatus('paused');
+        }
       }
     } else {
       setStatus('paused');
@@ -211,13 +247,169 @@
       if (ids.length) playContext(ids, null, 'All songs');
       return;
     }
-    if (!st.srcReady) { load(st.currentId, { startAt: st.resumeAt }); return; }
-    el().play().catch((err) => console.warn(err));
+    wantPlay = true;
+    // Not loaded yet, or something went wrong last time: load it (again).
+    if (!st.srcReady || st.status === 'error') {
+      if (st.status === 'error') App.library.forgetSongUrl(st.currentId);
+      load(st.currentId, { startAt: currentTime(), retry: st.status === 'error' });
+      return;
+    }
+    // iPhones shut the sound system down for paused web apps. After a longer
+    // pause, open the same file again right now (it's in memory, so instant),
+    // which wakes it up. Not needed if the keeper below kept it awake.
+    const napped = isIOS && pausedAt && Date.now() - pausedAt > 20000 && !keeperOn();
+    if (napped) {
+      st.pendingSeek = currentTime();
+      audio.src = audio.src;
+    }
+    const token = loadToken;
+    const started = audio.play();
+    watch();
+    started.then(stopKeeper).catch((err) => {
+      if (token !== loadToken || err.name === 'AbortError') return;
+      console.warn('Could not start', err);
+      if (err.name === 'NotAllowedError') {
+        clearTimeout(watchTimer);
+        setStatus('paused');
+        if (!document.hidden) toast('Tap ▶ once more to play');
+      } else revive();
+    });
   }
-  function pause() { el().pause(); }
+  function pause() {
+    wantPlay = false;
+    clearTimeout(watchTimer);
+    stopTail();
+    if (document.hidden) startKeeper(); // start this BEFORE pausing, so the phone never sees silence
+    audio.pause();
+    if (st.srcReady) persist();
+  }
   function togglePlay() {
     if (st.status === 'playing') pause();
     else if (st.status !== 'loading') play();
+    // Stuck loading (e.g. the phone cut the internet while locked)? Start over.
+    else if (Date.now() - loadMovedAt > 8000) load(st.currentId, { startAt: st.resumeAt, retry: true });
+  }
+
+  // ---- Is it REALLY playing? ---------------------------------------------------
+  // After a long pause, phones sometimes say "playing" while nothing happens,
+  // or just ignore us. So 2.5 seconds after pressing play we check that the
+  // song has moved. If not, we load it again from scratch at the same spot.
+  let watchTimer = null;
+  function watch(lastTry = false) {
+    clearTimeout(watchTimer);
+    const token = loadToken;
+    const from = currentTime();
+    watchTimer = setTimeout(() => {
+      if (token !== loadToken || !st.srcReady || !wantPlay || audio.ended) return;
+      if (!audio.paused && st.pendingSeek === null && Math.abs(audio.currentTime - from) > 0.05) return; // all good
+      if (!lastTry) { revive(); return; }
+      audio.pause();
+      setStatus('paused');
+      if (!document.hidden) toast('Tap ▶ once more to play');
+    }, 2500);
+  }
+  function revive() {
+    const at = currentTime();
+    App.library.forgetSongUrl(st.currentId);
+    load(st.currentId, { startAt: at, retry: true });
+  }
+
+  // ---- iPhone: stay awake while paused with the screen locked --------------------
+  // An iPhone puts a paused Home Screen app to sleep after about 30 seconds,
+  // and then the lock screen's play button does nothing (a known iPhone bug).
+  // So while you're paused AND the app isn't on screen, we play pure silence
+  // in a second <audio> element. The phone thinks sound is still on and keeps
+  // the app awake, so play works right away. Stops after an hour to save
+  // battery. Can be turned off in Settings.
+  const KEEP_MS = 60 * 60 * 1000;
+  const keeper = new Audio();
+  keeper.loop = true;
+  let keeperTimer = null;
+  let keeperUntil = 0;
+  let pausePressedAt = 0;
+  const keeperOn = () => keeperUntil > 0 && !keeper.paused;
+  function startKeeper() {
+    if (!isIOS || !prefs().keepReady || keeperOn() || !st.srcReady) return;
+    if (!keeper.src) keeper.src = silence(60);
+    keeperUntil = Date.now() + KEEP_MS;
+    keeper.play().catch((err) => { keeperUntil = 0; console.warn('Keep ready did not start', err); });
+    clearTimeout(keeperTimer);
+    keeperTimer = setTimeout(stopKeeper, KEEP_MS);
+  }
+  function stopKeeper() {
+    clearTimeout(keeperTimer);
+    keeperUntil = 0;
+    keeper.pause();
+  }
+  keeper.addEventListener('timeupdate', () => { if (keeperUntil && Date.now() > keeperUntil) stopKeeper(); });
+  // The lock screen's pause button. If we're already paused (only the silence
+  // is running), ignore one press: taking out your AirPods also sends "pause",
+  // and that must never START the music. Two quick presses do mean "play".
+  function pausePressed() {
+    if (st.status !== 'paused' || !keeperOn()) { pause(); return; }
+    const twice = Date.now() - pausePressedAt < 3000;
+    pausePressedAt = Date.now();
+    if (twice) play();
+    else updateMediaSessionState();
+  }
+
+  // Leaving or coming back to the app.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      persist();
+      if (st.status === 'paused' && pausedAt && Date.now() - pausedAt < 10 * 60 * 1000) startKeeper();
+      return;
+    }
+    stopKeeper();
+    // The phone may have stopped the music while we were asleep (a call, or
+    // another app). Make the button show what's really going on.
+    if (st.status === 'playing' && audio.paused) { wantPlay = false; pausedAt = pausedAt || Date.now(); setStatus('paused'); }
+    else if (st.status === 'playing') watch();
+    else if (st.status === 'loading' && Date.now() - loadMovedAt > 15000) load(st.currentId, { startAt: st.resumeAt, retry: true });
+  });
+
+  // ---- Crossfade: the end of one song blends into the next ------------------------
+  // `tail` plays the last seconds of the old song, getting quieter, while
+  // <audio> already starts the next one, getting louder. iPhones don't let
+  // websites change the volume, so there it's always off.
+  const canFade = !isIOS;
+  const tail = new Audio();
+  let handingOver = false;
+  let fadeTimer = null;
+  function stopTail() {
+    clearInterval(fadeTimer);
+    if (!tail.paused) tail.pause();
+    if (fadeLevel !== 1) { fadeLevel = 1; applyVolume(); }
+  }
+  function maybeCrossfade() {
+    const secs = Number(prefs().crossfade) || 0;
+    if (!canFade || !secs || handingOver || st.status !== 'playing' || st.repeat === 'one' || sleep.endOfSong) return;
+    const left = audio.duration - audio.currentTime;
+    if (!(audio.duration > secs * 3) || left > secs || left < 0.6) return;
+    const id = nextId();
+    if (!id || id === st.currentId || !App.library.isInMemory(id)) return; // next song isn't ready: no fade
+    handingOver = true;
+    const token = loadToken;
+    const songVolume = levelFactor();
+    tail.src = audio.src;
+    tail.muted = audio.muted;
+    tail.volume = audio.volume;
+    tail.currentTime = audio.currentTime;
+    tail.play().then(() => {
+      if (token !== loadToken || st.status !== 'playing') { tail.pause(); return; }
+      const began = Date.now();
+      fadeLevel = 0;
+      next(true);
+      clearInterval(fadeTimer);
+      fadeTimer = setInterval(() => {
+        const f = Math.min(1, (Date.now() - began) / (left * 1000));
+        fadeLevel = Math.sqrt(f); // square roots keep the total loudness steady
+        tail.volume = clamp(prefs().volume * songVolume * Math.sqrt(1 - f), 0, 1);
+        tail.muted = Boolean(prefs().muted);
+        applyVolume();
+        if (f === 1) stopTail();
+      }, 60);
+    }).catch((err) => console.warn('Crossfade skipped', err)).finally(() => { handingOver = false; });
   }
 
   // Find the next song that still exists in the library, starting from index `from`.
@@ -280,6 +472,7 @@
   function seek(seconds) {
     const m = el();
     if (!st.srcReady) { st.resumeAt = Math.max(0, seconds); App.emit('time'); return; }
+    if (st.pendingSeek !== null) { st.pendingSeek = Math.max(0, seconds); App.emit('time'); return; }
     // Ignore nonsense like NaN/Infinity (e.g. a .webm whose length isn't known yet).
     if (!isFinite(seconds)) return;
     const d = duration();
@@ -289,16 +482,16 @@
   const seekBy = (delta) => seek(currentTime() + delta);
 
   function setVolume(v) {
-    prefs.volume = clamp(v, 0, 1);
-    if (prefs.volume > 0) prefs.muted = false;
-    App.store.setPref('volume', prefs.volume);
-    App.store.setPref('muted', prefs.muted);
+    prefs().volume = clamp(v, 0, 1);
+    if (prefs().volume > 0) prefs().muted = false;
+    App.store.setPref('volume', prefs().volume);
+    App.store.setPref('muted', prefs().muted);
     applyVolume();
     App.emit('volume');
   }
   function toggleMute() {
-    prefs.muted = !prefs.muted;
-    App.store.setPref('muted', prefs.muted);
+    prefs().muted = !prefs().muted;
+    App.store.setPref('muted', prefs().muted);
     applyVolume();
     App.emit('volume');
   }
@@ -423,33 +616,53 @@
     if (st.srcReady && isFinite(m.duration) && m.duration > 0) return m.duration;
     return App.store.data.durations[st.currentId] || NaN;
   }
-  const currentTime = () => (st.srcReady ? el().currentTime : st.resumeAt);
+  const currentTime = () => (!st.srcReady ? st.resumeAt : st.pendingSeek !== null ? st.pendingSeek : el().currentTime);
 
   // ---- Events from the <audio> element ------------------------------------------------
+  let revivedAt = 0;
   function wire(m) {
     // Ignore events while no song file is loaded (e.g. the silent "unlock" sound).
     const active = () => st.srcReady;
+    // Add up what you've really heard. A song counts as "played" after 30
+    // seconds, or half of it if it's short, so skipping doesn't count.
+    let lastTick = 0;
+    const tick = () => {
+      const step = m.currentTime - lastTick;
+      lastTick = m.currentTime;
+      if (step <= 0 || step > 3 || m.paused) return; // you jumped, or it's not playing
+      listened += step;
+      App.store.addListening(st.currentId, step);
+      if (!counted && listened >= Math.min(30, (duration() || 60) / 2)) { counted = true; App.store.addPlay(st.currentId); }
+    };
     m.addEventListener('playing', () => {
       if (!active()) return;
       setStatus('playing');
-      if (!addedToRecent) { addedToRecent = true; App.store.addRecent(st.currentId); App.store.addPlay(st.currentId); schedulePrefetch(); }
+      if (!addedToRecent) { addedToRecent = true; App.store.addRecent(st.currentId); schedulePrefetch(); }
+      lastTick = m.currentTime;
       syncVideo();
       updatePositionState();
     });
-    m.addEventListener('pause', () => { if (active() && st.status !== 'loading') { setStatus('paused'); syncVideo(); } });
+    m.addEventListener('pause', () => {
+      if (!active() || st.status === 'loading' || m.ended) return;
+      pausedAt = Date.now();
+      setStatus('paused');
+      syncVideo();
+      persist();
+    });
     m.addEventListener('seeked', () => { if (active()) { syncVideo(); updatePositionState(); } });
     m.addEventListener('waiting', () => { if (active()) App.emit('state'); });
-    m.addEventListener('timeupdate', () => { if (active()) { App.emit('time'); throttledPosition(); syncVideo(); checkSleep(); } });
+    m.addEventListener('timeupdate', () => { if (active()) { tick(); App.emit('time'); throttledPosition(); syncVideo(); checkSleep(); maybeCrossfade(); } });
     m.addEventListener('loadedmetadata', () => {
       if (!active()) return;
       // Recorded .webm files often don't say how long they are (duration = Infinity).
       // Jumping very far forward makes the browser work it out, then we jump back.
       if (m.duration === Infinity) {
-        const back = m.currentTime;
+        const back = st.pendingSeek;
+        st.pendingSeek = null;
         m.addEventListener('durationchange', function fix() {
           if (isFinite(m.duration)) {
             m.removeEventListener('durationchange', fix);
-            m.currentTime = st.resumeAt || back || 0;
+            m.currentTime = back || 0;
             App.store.setDuration(st.currentId, m.duration);
             App.emit('time');
           }
@@ -457,6 +670,7 @@
         m.currentTime = 1e101;
       } else {
         App.store.setDuration(st.currentId, m.duration);
+        if (st.pendingSeek !== null) { m.currentTime = Math.min(st.pendingSeek, Math.max(0, m.duration - 1)); st.pendingSeek = null; }
       }
       App.emit('track');
       App.emit('time');
@@ -465,13 +679,22 @@
     m.addEventListener('ended', () => {
       if (!active()) return;
       // Sleep timer set to "end of this song": stop here.
-      if (sleep.endOfSong) { sleep.endOfSong = false; App.emit('sleep'); setStatus('paused'); toast('Sleep timer: music stopped. Good night 🌙'); return; }
-      if (st.repeat === 'one') { m.currentTime = 0; m.play(); return; }
+      if (sleep.endOfSong) { sleep.endOfSong = false; App.emit('sleep'); pausedAt = Date.now(); wantPlay = false; setStatus('paused'); toast('Sleep timer: music stopped. Good night 🌙'); return; }
+      if (st.repeat === 'one') { counted = false; listened = 0; m.currentTime = 0; m.play().catch((err) => console.warn(err)); return; }
       next(true);
     });
     m.addEventListener('error', () => {
       if (!active() || !m.getAttribute('src')) return;
       const s = currentSong();
+      // A phone can throw away a song's data while the app sleeps. If this
+      // song was already playing fine, just load it again.
+      if (addedToRecent && Date.now() - revivedAt > 10000) {
+        revivedAt = Date.now();
+        st.resumeAt = currentTime();
+        if (wantPlay) revive();
+        else { App.library.forgetSongUrl(st.currentId); st.srcReady = false; setStatus('paused'); }
+        return;
+      }
       setStatus('error');
       toast(`Your browser can't play "${s ? s.name : 'this file'}". Try converting it to MP3 or a standard MP4 (H.264 + AAC).`, 'error', 8000);
     });
@@ -486,8 +709,8 @@
   // play a tiny silent sound in <audio>. After that, Safari trusts it.
   // (The video is muted, and muted videos are always allowed to play.)
   const unlocked = new WeakSet();
-  const silentUrl = (() => {
-    const samples = 400;
+  function silence(seconds) {
+    const samples = Math.round(8000 * seconds);
     const buf = new ArrayBuffer(44 + samples * 2);
     const v = new DataView(buf);
     const w = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
@@ -496,8 +719,15 @@
     v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true);
     v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, samples * 2, true);
     return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
-  })();
+  }
+  const silentUrl = silence(0.05);
   function unlock() {
+    // The "stay awake" element needs the same trust (iPhones only).
+    if (isIOS && !unlocked.has(keeper)) {
+      unlocked.add(keeper);
+      if (!keeper.src) keeper.src = silence(60);
+      keeper.play().then(() => { if (!keeperUntil) keeper.pause(); }).catch(() => unlocked.delete(keeper));
+    }
     for (const m of [audio]) {
       // Only unlock an element that isn't busy with a real song.
       if (unlocked.has(m) || m.getAttribute('src')) continue;
@@ -515,7 +745,7 @@
         m.muted = wasMuted;
       });
     }
-    if (unlocked.has(audio)) {
+    if ((unlocked.has(audio) || audio.getAttribute('src')) && (!isIOS || unlocked.has(keeper))) {
       for (const ev of ['touchend', 'click', 'keydown']) document.removeEventListener(ev, unlock, true);
     }
   }
@@ -538,7 +768,7 @@
     const make = (art) => new MediaMetadata({
       title: song.title,
       artist: song.artist,
-      album: st.context.name || 'Spotify',
+      album: song.album || st.context.name || 'Spotify',
       artwork: [{ src: art.src, sizes: art.sizes || '512x512', type: art.type }],
     });
     // Show the app logo straight away, then the song's picture once it's ready.
@@ -571,7 +801,7 @@
   if (ms) {
     const handlers = {
       play: () => play(),
-      pause: () => pause(),
+      pause: () => pausePressed(),
       stop: () => pause(),
       previoustrack: () => prev(),
       nexttrack: () => next(),
@@ -622,7 +852,16 @@
     App.emit('track');
   }
 
+  // Settings page: even volume + crossfade changed.
+  function setPref(key, value) {
+    App.store.setPref(key, value);
+    if (key === 'level') App.library.forgetSongUrl(); // other songs reload at the new volume
+    if (key === 'keepReady' && !value) stopKeeper();
+    applyVolume();
+  }
+
   App.player = {
+    isIOS, canFade, setPref,
     get state() { return st; },
     get currentId() { return st.currentId; },
     currentSong, duration, currentTime, syncVideo,
@@ -630,7 +869,7 @@
     setVolume, toggleMute, toggleShuffle, cycleRepeat,
     addToQueue, removeFromUserQueue, clearUserQueue, jumpTo, upcoming,
     setSleepTimer, sleepStatus, renameId,
-    get volume() { return prefs.volume; },
-    get muted() { return prefs.muted; },
+    get volume() { return prefs().volume; },
+    get muted() { return prefs().muted; },
   };
 })();
