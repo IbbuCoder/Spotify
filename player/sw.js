@@ -10,7 +10,7 @@
    It never touches requests to api.github.com (your music + token), those
    go straight to GitHub.
    ========================================================================= */
-const APP_CACHE = 'ibr-app-v9';
+const APP_CACHE = 'ibr-app-v10';
 const APP_FILES = [
   './',
   './index.html',
@@ -34,7 +34,7 @@ const APP_FILES = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(APP_CACHE).then((c) => c.addAll(APP_FILES)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(APP_CACHE).then((c) => c.addAll(APP_FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {

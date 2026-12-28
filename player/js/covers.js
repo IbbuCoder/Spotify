@@ -47,6 +47,10 @@
     let points;
     if (norm(track.trackName) === norm(title)) points = 100;
     else if (coreTitle(track.trackName) === coreTitle(title)) points = 60;
+    // Apple sometimes lacks the song itself but has its album, e.g. "Another
+    // Love" on "Songs From Another Love". Only trust titles of 2+ words here.
+    else if (artists.length && coreTitle(title).includes(' ')
+      && ` ${norm(track.collectionName)} `.includes(` ${coreTitle(title)} `)) points = 50;
     else return 0;
     const theirs = ` ${norm(track.trackName)} ${norm(track.collectionName)} `;
     const ours = ` ${norm(title)} `;
