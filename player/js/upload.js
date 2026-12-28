@@ -241,6 +241,7 @@
     const root = $('.upload', m.modal);
     let items = [];        // songs picked so far
     let busy = false;      // true while uploading
+    let finding = false;   // true while looking for real covers
     let ghBranch = null;   // default branch name, for the GitHub upload page link
     let waiting = initialFiles ? [...initialFiles] : []; // dropped before the token was set up
 
@@ -308,7 +309,7 @@
       const reading = items.some((it) => it.reading);
       root.innerHTML = `
         <div class="upload-head"><h2>Add songs</h2><button class="icon-btn" data-up="close" aria-label="Close" ${busy ? 'disabled' : ''}>${icon('close')}</button></div>
-        <label class="drop-zone ${busy ? 'disabled' : ''}">
+        <label class="drop-zone ${busy || finding ? 'disabled' : ''}">
           <input type="file" multiple accept="audio/*,video/mp4,video/webm,video/quicktime,.mp3,.m4a,.mp4,.wav,.flac,.ogg,.opus,.webm,.mov,.m4v,.aac" ${busy ? 'disabled' : ''} hidden>
           ${icon('note')}
           <b>Tap to choose songs</b>
@@ -316,11 +317,14 @@
         </label>
         ${items.length ? `
           <p class="muted small">Name, artist and picture are read from inside each file. Fix anything that's wrong; the song is saved as <code>Artist - Title</code>.</p>
+          <button class="btn btn-ghost find-covers-btn" data-up="find" ${!ready.length || busy || reading || finding ? 'disabled' : ''}>
+            ${finding ? '<span class="spinner small"></span> Finding covers…' : `${icon('image')} Find real covers`}
+          </button>
           <div class="upload-list">${items.map(itemHtml).join('')}</div>` : ''}
         <div class="modal-actions upload-actions">
           ${ghLink('link-btn')}
           <span class="spacer"></span>
-          <button class="btn btn-primary" data-up="start" ${!ready.length || busy || reading ? 'disabled' : ''}>
+          <button class="btn btn-primary" data-up="start" ${!ready.length || busy || reading || finding ? 'disabled' : ''}>
             ${busy ? '<span class="spinner small"></span> Uploading…' : `Upload ${ready.length || ''} song${ready.length === 1 ? '' : 's'}`}
           </button>
         </div>
@@ -330,17 +334,18 @@
       const zone = $('.drop-zone', root);
       zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
       zone.addEventListener('dragleave', () => zone.classList.remove('over'));
-      zone.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); zone.classList.remove('over'); if (!busy) addFiles(e.dataTransfer.files); });
+      zone.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); zone.classList.remove('over'); if (!busy && !finding) addFiles(e.dataTransfer.files); });
     }
 
     function itemHtml(it, i) {
       let status = '';
       if (it.error) status = `<div class="up-msg error">${esc(it.error)}</div>`;
       else if (it.reading) status = '<div class="up-msg muted">Reading song info…</div>';
+      else if (it.coverMsg && it.state === 'ready') status = `<div class="up-msg ${it.oldCover ? 'ok' : 'muted'}">${esc(it.coverMsg)}${it.oldCover && !finding ? ` <button class="link-btn" data-up="undo" data-i="${i}">Undo</button>` : ''}</div>`;
       else if (it.fromTags && it.state === 'ready') status = '<div class="up-msg ok">✓ Info found inside the file</div>';
       else if (it.state === 'uploading') status = `<div class="up-bar"><div style="width:${Math.round(it.progress * 100)}%"></div></div>`;
       else if (it.state === 'done') status = '<div class="up-msg ok">✓ Uploaded</div>';
-      const locked = busy || it.state === 'done' || it.reading;
+      const locked = busy || finding || it.state === 'done' || it.reading;
       const pic = it.coverUrl
         ? `<img src="${esc(it.coverUrl)}" alt="">`
         : `${icon('add')}<span>Picture</span>`;
@@ -417,6 +422,32 @@
       }
     });
 
+    // "Find real covers": look up each song's album cover (see covers.js) and
+    // use it instead of the picture that came with the file.
+    async function findCovers() {
+      finding = true;
+      for (const it of items.filter((x) => !x.error && x.state !== 'done')) {
+        if (current !== mine) return; // the window was closed
+        it.coverMsg = 'Looking for the cover…';
+        drawPicker();
+        const old = it.oldCover || { cover: it.cover, coverUrl: it.coverUrl };
+        try {
+          const found = await App.covers.find(it.artist, it.title, () => { it.coverMsg = 'Apple asked us to slow down. Trying again soon…'; drawPicker(); });
+          if (found) {
+            it.oldCover = old;
+            it.cover = found.image;
+            it.coverUrl = URL.createObjectURL(found.image);
+            it.coverMsg = `✓ Cover found: ${found.album}`;
+          } else it.coverMsg = "No cover found. Tap the picture to choose one.";
+        } catch (err) {
+          console.error(err);
+          it.coverMsg = err.message;
+        }
+      }
+      finding = false;
+      if (current === mine) drawPicker();
+    }
+
     async function startUpload() {
       const queue = items.filter((it) => !it.error && !it.reading && it.state !== 'done');
       if (!queue.length) return;
@@ -471,6 +502,13 @@
         case 'close': close(); break;
         case 'remove': items.splice(Number(b.dataset.i), 1); drawPicker(); break;
         case 'start': startUpload(); break;
+        case 'find': findCovers(); break;
+        case 'undo': {
+          const it = items[Number(b.dataset.i)];
+          Object.assign(it, it.oldCover, { oldCover: null, coverMsg: '' });
+          drawPicker();
+          break;
+        }
         case 'pic': {
           const it = items[Number(b.dataset.i)];
           const file = await pickImage();
@@ -478,6 +516,8 @@
           try {
             it.cover = await resizeImage(file);
             it.coverUrl = URL.createObjectURL(it.cover);
+            it.oldCover = null;
+            it.coverMsg = '';
             drawPicker();
           } catch (err) {
             toast(err.message, 'error');
@@ -492,11 +532,12 @@
       }
     });
 
-    current = (files) => {
-      if (busy) return;
+    const mine = (files) => {
+      if (busy || finding) return;
       if (store.getSettings().token) addFiles(files);
       else { waiting.push(...files); drawSetup(); }
     };
+    current = mine;
     if (settings.token) {
       drawPicker();
       if (waiting.length) { const files = waiting; waiting = []; addFiles(files); }
@@ -531,5 +572,5 @@
     if (e.target.closest('[data-action="upload-songs"]')) open();
   });
 
-  App.upload = { open, changeCover, editInfo, deleteSong };
+  App.upload = { open, changeCover, editInfo, deleteSong, resizeImage, uploadCover, canChangeFiles };
 })();

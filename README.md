@@ -73,6 +73,11 @@ image. It's shrunk and saved to `covers/` for you (needs the upload token).
 When you upload with **Add songs**, the MP3's own album art is used
 automatically, or tap the picture square next to a song to choose one.
 
+**Real album covers:** press **Find real covers** in the **Add songs** window
+(before uploading), or **Find covers** on Home for songs you already have. The
+app looks each song up by artist and title in Apple's free music search. You
+see every cover before it's saved, so you can undo or untick wrong ones.
+
 **Size limits:** the GitHub website only accepts files up to **25 MB**.
 The player's **Add songs** button takes up to 50 MB. Keep songs small; a normal MP3 is 5–10 MB.
 

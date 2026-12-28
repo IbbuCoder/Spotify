@@ -247,6 +247,7 @@
       <section class="section">
         <div class="section-head">
           <h2 class="section-title">All songs <span class="count">${songs.length}</span></h2>
+          <button class="btn btn-ghost btn-sm" data-action="find-covers" title="Look up the real album covers">${icon('image')} Find covers</button>
           <label class="sort">Sort
             <select data-action="sort" aria-label="Sort songs">
               <option value="title" ${sort === 'title' ? 'selected' : ''}>Title</option>
