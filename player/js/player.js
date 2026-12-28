@@ -63,6 +63,7 @@
   let listened = 0;           // seconds of this song you've really heard
   let wantPlay = false;       // do you want music right now? (false after pressing pause)
   let pausedAt = 0;           // when the music was last paused
+  let startedAt = 0;          // when it last started
   let loadMovedAt = 0;        // last time a download made progress
 
   // iPhone / iPad? (New iPads say they're a Mac, but Macs have no touch screen.)
@@ -263,9 +264,12 @@
       audio.src = audio.src;
     }
     const token = loadToken;
+    // Stop the silence FIRST, so the song is the newest sound. The lock screen
+    // follows the newest sound; the other way round its button gets stuck.
+    stopKeeper();
     const started = audio.play();
     watch();
-    started.then(stopKeeper).catch((err) => {
+    started.then(refreshLockScreen).catch((err) => {
       if (token !== loadToken || err.name === 'AbortError') return;
       console.warn('Could not start', err);
       if (err.name === 'NotAllowedError') {
@@ -346,11 +350,25 @@
   // is running), ignore one press: taking out your AirPods also sends "pause",
   // and that must never START the music. Two quick presses do mean "play".
   function pausePressed() {
-    if (st.status !== 'paused' || !keeperOn()) { pause(); return; }
+    if (!audio.paused || !keeperOn()) { pause(); refreshLockScreen(); return; }
     const twice = Date.now() - pausePressedAt < 3000;
     pausePressedAt = Date.now();
     if (twice) play();
     else updateMediaSessionState();
+  }
+
+  // The lock screen's play button. If music is already playing, the phone is
+  // showing the wrong button and you really want to pause. (The first second
+  // doesn't count, because some headphones send "play" twice.)
+  function playPressed() {
+    if (st.status === 'playing' && !audio.paused && Date.now() - startedAt > 1000) { pause(); refreshLockScreen(); return; }
+    play();
+  }
+  // Tell the lock screen again what's going on, now and once things settle.
+  function refreshLockScreen() {
+    const tell = () => { updateMediaSessionState(); updatePositionState(); };
+    tell();
+    setTimeout(tell, 400);
   }
 
   // Leaving or coming back to the app.
@@ -636,6 +654,7 @@
     };
     m.addEventListener('playing', () => {
       if (!active()) return;
+      startedAt = Date.now();
       setStatus('playing');
       if (!addedToRecent) { addedToRecent = true; App.store.addRecent(st.currentId); schedulePrefetch(); }
       lastTick = m.currentTime;
@@ -800,7 +819,7 @@
 
   if (ms) {
     const handlers = {
-      play: () => play(),
+      play: () => playPressed(),
       pause: () => pausePressed(),
       stop: () => pause(),
       previoustrack: () => prev(),
